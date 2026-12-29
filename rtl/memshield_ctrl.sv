@@ -1,0 +1,634 @@
+// Copyright 2026 Shiven Taparia
+// Licensed under the Apache License, Version 2.0 (SPDX-License-Identifier: Apache-2.0)
+//
+// MemShield ECC + March C- MBIST + Autonomous Scrubbing Memory Controller.
+//
+// Integrates:
+//   - OpenTitan prim_secded_39_32_enc / prim_secded_39_32_dec (single shared pair)
+//   - memshield_mbist    (canonical 6-element 10N March C- on full 39-bit words)
+//   - memshield_scrubber (host-priority periodic & one-shot background scrubbing)
+//   - Programmable fault injector (one-shot write/read XOR, persistent stuck-at)
+//   - Saturating 16-bit error/scrub counters and last-error syndrome diagnostics
+//
+// Microarchitectural invariants:
+//   1. Single-port SRAM ownership is strictly mutually exclusive (FSM state).
+//   2. On single-bit CE (err == 2'b01): data is corrected; re-encoding happens
+//      on the following cycle (dec and enc are never cascaded in one cycle).
+//   3. On double-bit UE (err == 2'b10): NO write-back ever occurs; sticky
+//      ue_alert / irq_ue asserts and ue_cnt saturates without wrapping.
+//   4. Scrub repair write-back completes atomically before accepting new host
+//      requests, eliminating stale-writeback races against concurrent host writes.
+
+module memshield_ctrl #(
+  parameter integer ADDR_W = 4
+) (
+  input  wire              clk,
+  input  wire              rst_n,
+
+  // Host command interface (valid/ready handshake)
+  input  wire              req_valid,
+  output wire              req_ready,
+  input  wire              req_we,
+  input  wire              req_is_csr,
+  input  wire [ADDR_W-1:0] req_addr,
+  input  wire [31:0]       req_wdata,
+
+  // Host response interface (1-cycle pulse on completion)
+  output reg               rsp_valid,
+  output reg  [31:0]       rsp_rdata,
+  output reg  [1:0]        rsp_err,
+
+  // Status / interrupt outputs (all driven by registers)
+  output wire              irq_ce,
+  output wire              irq_ue,
+  output wire              mbist_busy,
+  output wire              mbist_done,
+  output wire              mbist_fail,
+
+  // Single-port 39-bit SRAM interface (1-cycle synchronous read latency)
+  output reg               sram_req,
+  output reg               sram_we,
+  output reg  [ADDR_W-1:0] sram_addr,
+  output reg  [38:0]       sram_wdata,
+  input  wire [38:0]       sram_rdata
+);
+
+  localparam integer DEPTH = (1 << ADDR_W);
+
+  // Controller FSM states
+  localparam [2:0] ST_IDLE         = 3'd0;
+  localparam [2:0] ST_HOST_RD_WAIT = 3'd1;
+  localparam [2:0] ST_DEMAND_WB    = 3'd2;
+  localparam [2:0] ST_SCRUB_WAIT   = 3'd3;
+  localparam [2:0] ST_SCRUB_WB     = 3'd4;
+  localparam [2:0] ST_MBIST        = 3'd5;
+
+  // CSR offsets (req_addr[3:0] when req_is_csr == 1'b1)
+  localparam [3:0] CSR_CTRL            = 4'h0;
+  localparam [3:0] CSR_STATUS          = 4'h1;
+  localparam [3:0] CSR_SCRUB_INTERVAL  = 4'h2;
+  localparam [3:0] CSR_ERR_CNT         = 4'h3;
+  localparam [3:0] CSR_SCRUB_CNT       = 4'h4;
+  localparam [3:0] CSR_LAST_ERR        = 4'h5;
+  localparam [3:0] CSR_MBIST_FAIL_INFO = 4'h6;
+  localparam [3:0] CSR_MBIST_MASK_LO   = 4'h7;
+  localparam [3:0] CSR_MBIST_MASK_HI   = 4'h8;
+  localparam [3:0] CSR_INJ_MASK_LO     = 4'h9;
+  localparam [3:0] CSR_INJ_MASK_HI     = 4'hA;
+  localparam [3:0] CSR_INJ_CTRL        = 4'hB;
+  localparam [3:0] CSR_INJ_COUNT       = 4'hC;
+  localparam [3:0] CSR_VERSION         = 4'hD;
+  localparam [3:0] CSR_CONFIG          = 4'hE;
+  localparam [3:0] CSR_RAW_ECC_LAST    = 4'hF;
+
+  // Fault injection modes
+  localparam [1:0] INJ_OFF      = 2'b00;
+  localparam [1:0] INJ_WR_ONCE  = 2'b01;
+  localparam [1:0] INJ_RD_ONCE  = 2'b10;
+  localparam [1:0] INJ_STUCK_AT = 2'b11;
+
+  // Version tag "MS" v1.0
+  localparam [31:0] VERSION_WORD = 32'h4D53_0100;
+
+  // State and configuration registers
+  reg [2:0]        state_q;
+  reg              scrub_en_q;
+  reg              demand_scrub_en_q;
+  reg [1:0]        mbist_bg_sel_q;
+  reg [15:0]       scrub_interval_q;
+
+  // Saturating telemetry counters
+  reg [15:0]       ce_cnt_q;
+  reg [15:0]       ue_cnt_q;
+  reg [15:0]       scrub_fix_cnt_q;
+  reg [15:0]       scrub_pass_cnt_q;
+  reg [15:0]       inj_cnt_q;
+
+  // Alerts and last-error diagnostic capture
+  reg              ce_alert_q;
+  reg              ue_alert_q;
+  reg [1:0]        last_err_type_q;
+  reg [6:0]        last_syndrome_q;
+  reg [ADDR_W-1:0] last_err_addr_q;
+  reg              last_err_from_scrub_q;
+  reg [6:0]        raw_ecc_last_q;
+
+  // Fault injection configuration
+  reg [38:0]       inj_mask_q;
+  reg [1:0]        inj_mode_q;
+  reg              inj_addr_match_q;
+  reg              inj_arm_q;
+  reg [15:0]       inj_addr_q;
+  reg [5:0]        inj_bit_q;
+  reg              inj_sa_val_q;
+
+  // Pipeline / write-back holding registers
+  reg [ADDR_W-1:0] sram_addr_q;
+  reg [ADDR_W-1:0] wb_addr_q;
+  reg [31:0]       wb_data_q;
+
+  // Zero-extended helper buses for fixed-width CSR fields
+  wire [15:0] sram_addr_q_ext   = {{(16-ADDR_W){1'b0}}, sram_addr_q};
+  wire [15:0] req_addr_ext      = {{(16-ADDR_W){1'b0}}, req_addr};
+  wire [15:0] last_err_addr_ext = {{(16-ADDR_W){1'b0}}, last_err_addr_q};
+  wire [3:0]  csr_addr          = req_addr[3:0];
+
+  // Handshake classification
+  assign req_ready = (state_q == ST_IDLE) || ((state_q == ST_MBIST) && req_is_csr);
+
+  wire host_fire   = req_valid && req_ready;
+  wire csr_fire    = host_fire && req_is_csr;
+  wire csr_wr      = csr_fire && req_we;
+  wire host_mem_rd = (state_q == ST_IDLE) && req_valid && !req_is_csr && !req_we;
+  wire host_mem_wr = (state_q == ST_IDLE) && req_valid && !req_is_csr && req_we;
+
+  // Single-cycle CSR command pulses
+  wire cmd_mbist_start  = csr_wr && (csr_addr == CSR_CTRL) && req_wdata[2] && (state_q == ST_IDLE);
+  wire cmd_scrub_once   = csr_wr && (csr_addr == CSR_CTRL) && req_wdata[3];
+  wire cmd_clr_counters = csr_wr && (csr_addr == CSR_CTRL) && req_wdata[4];
+  wire cmd_clr_alerts   = csr_wr && (csr_addr == CSR_CTRL) && req_wdata[5];
+  wire cmd_mbist_abort  = csr_wr && (csr_addr == CSR_CTRL) && req_wdata[6] && (state_q == ST_MBIST);
+
+  // Scrubber wires
+  wire              scrub_rd_req;
+  wire              scrub_busy_i;
+  wire [ADDR_W-1:0] scrub_addr;
+  wire              scrub_pass_pulse;
+  wire              scrub_rd_grant = (state_q == ST_IDLE) && !req_valid && scrub_rd_req;
+
+  // Shared encoder / decoder wires
+  wire [31:0] enc_data_i;
+  wire [38:0] enc_data_o;
+  wire [31:0] dec_data_o;
+  wire [6:0]  dec_syndrome_o;
+  wire [1:0]  dec_err_o;
+
+  // Fault injection matching
+  wire inj_wr_match = !inj_addr_match_q || (req_addr_ext == inj_addr_q);
+  wire inj_wr_fire  = host_mem_wr && inj_arm_q && (inj_mode_q == INJ_WR_ONCE) && inj_wr_match;
+
+  wire sa_addr_hit  = (sram_addr_q_ext == inj_addr_q) && (inj_bit_q < 6'd39);
+  wire sa_active    = inj_arm_q && (inj_mode_q == INJ_STUCK_AT) && sa_addr_hit;
+  wire [38:0] sa_bit_mask = (39'd1 << inj_bit_q);
+  wire [38:0] sram_rdata_sa = sa_active ? (inj_sa_val_q ? (sram_rdata | sa_bit_mask)
+                                                        : (sram_rdata & ~sa_bit_mask))
+                                        : sram_rdata;
+
+  wire inj_rd_match = !inj_addr_match_q || (sram_addr_q_ext == inj_addr_q);
+  wire rd_wait_any  = (state_q == ST_HOST_RD_WAIT) || (state_q == ST_SCRUB_WAIT);
+  wire inj_rd_fire  = rd_wait_any && inj_arm_q && (inj_mode_q == INJ_RD_ONCE) && inj_rd_match;
+  wire [38:0] dec_data_i = inj_rd_fire ? (sram_rdata_sa ^ inj_mask_q) : sram_rdata_sa;
+
+  // Scrubber completes on clean/UE read, or after write-back on CE
+  wire scrub_step_done = ((state_q == ST_SCRUB_WAIT) && (dec_err_o != 2'b01)) ||
+                         (state_q == ST_SCRUB_WB);
+
+  // MBIST wires
+  wire              mbist_sram_req;
+  wire              mbist_sram_we;
+  wire [ADDR_W-1:0] mbist_sram_addr;
+  wire [38:0]       mbist_sram_wdata;
+  wire [2:0]        mbist_elem;
+  wire [ADDR_W-1:0] mbist_fail_addr;
+  wire [2:0]        mbist_fail_elem;
+  wire [38:0]       mbist_fail_mask;
+  wire [11:0]       mbist_fail_cnt;
+
+  wire [15:0] mbist_fail_addr_ext = {{(16-ADDR_W){1'b0}}, mbist_fail_addr};
+  /* verilator lint_off UNUSEDSIGNAL */
+  wire [15:0] scrub_addr_ext      = {{(16-ADDR_W){1'b0}}, scrub_addr};
+  /* verilator lint_on UNUSEDSIGNAL */
+
+  // Single shared OpenTitan SECDED(39,32) encoder and decoder
+  assign enc_data_i = ((state_q == ST_DEMAND_WB) || (state_q == ST_SCRUB_WB))
+                      ? wb_data_q
+                      : req_wdata;
+
+  prim_secded_39_32_enc u_secded_enc (
+    .data_i (enc_data_i),
+    .data_o (enc_data_o)
+  );
+
+  prim_secded_39_32_dec u_secded_dec (
+    .data_i     (dec_data_i),
+    .data_o     (dec_data_o),
+    .syndrome_o (dec_syndrome_o),
+    .err_o      (dec_err_o)
+  );
+
+  // March C- MBIST engine (operates on raw 39-bit codewords)
+  memshield_mbist #(
+    .ADDR_W (ADDR_W),
+    .DATA_W (39)
+  ) u_mbist (
+    .clk        (clk),
+    .rst_n      (rst_n),
+    .start      (cmd_mbist_start),
+    .abort      (cmd_mbist_abort),
+    .clr_status (cmd_clr_alerts),
+    .bg_sel     (req_wdata[8:7]),
+    .sram_req   (mbist_sram_req),
+    .sram_we    (mbist_sram_we),
+    .sram_addr  (mbist_sram_addr),
+    .sram_wdata (mbist_sram_wdata),
+    .sram_rdata (sram_rdata_sa),
+    .busy       (mbist_busy),
+    .done       (mbist_done),
+    .fail       (mbist_fail),
+    .elem       (mbist_elem),
+    .fail_addr  (mbist_fail_addr),
+    .fail_elem  (mbist_fail_elem),
+    .fail_mask  (mbist_fail_mask),
+    .fail_cnt   (mbist_fail_cnt)
+  );
+
+  // Background scrubber scheduler
+  memshield_scrubber #(
+    .ADDR_W (ADDR_W)
+  ) u_scrubber (
+    .clk        (clk),
+    .rst_n      (rst_n),
+    .scrub_en   (scrub_en_q),
+    .scrub_once (cmd_scrub_once),
+    .pause      ((state_q == ST_MBIST) || cmd_mbist_start),
+    .interval   (scrub_interval_q),
+    .rd_grant   (scrub_rd_grant),
+    .step_done  (scrub_step_done),
+    .rd_req     (scrub_rd_req),
+    .busy       (scrub_busy_i),
+    .addr       (scrub_addr),
+    .pass_done  (scrub_pass_pulse)
+  );
+
+  // Registered alert outputs
+  assign irq_ce = ce_alert_q;
+  assign irq_ue = ue_alert_q;
+
+  // SRAM port multiplexer (mutually exclusive by FSM state)
+  always @(*) begin
+    sram_req   = 1'b0;
+    sram_we    = 1'b0;
+    sram_addr  = {ADDR_W{1'b0}};
+    sram_wdata = 39'd0;
+
+    case (state_q)
+      ST_IDLE: begin
+        if (host_mem_wr) begin
+          sram_req   = 1'b1;
+          sram_we    = 1'b1;
+          sram_addr  = req_addr;
+          sram_wdata = inj_wr_fire ? (enc_data_o ^ inj_mask_q) : enc_data_o;
+        end else if (host_mem_rd) begin
+          sram_req   = 1'b1;
+          sram_we    = 1'b0;
+          sram_addr  = req_addr;
+        end else if (scrub_rd_grant) begin
+          sram_req   = 1'b1;
+          sram_we    = 1'b0;
+          sram_addr  = scrub_addr;
+        end
+      end
+
+      ST_DEMAND_WB, ST_SCRUB_WB: begin
+        sram_req   = 1'b1;
+        sram_we    = 1'b1;
+        sram_addr  = wb_addr_q;
+        sram_wdata = enc_data_o;
+      end
+
+      ST_MBIST: begin
+        sram_req   = mbist_sram_req;
+        sram_we    = mbist_sram_we;
+        sram_addr  = mbist_sram_addr;
+        sram_wdata = mbist_sram_wdata;
+      end
+
+      default: begin
+        sram_req   = 1'b0;
+        sram_we    = 1'b0;
+        sram_addr  = {ADDR_W{1'b0}};
+        sram_wdata = 39'd0;
+      end
+    endcase
+  end
+
+  // Combinational CSR read mux
+  reg [31:0] csr_rdata;
+  always @(*) begin
+    case (csr_addr)
+      CSR_CTRL:            csr_rdata = {23'd0, mbist_bg_sel_q, 5'd0,
+                                        demand_scrub_en_q, scrub_en_q};
+      CSR_STATUS:          csr_rdata = {16'd0, inj_arm_q, mbist_elem,
+                                        scrub_addr_ext[3:0], last_err_type_q,
+                                        ue_alert_q, ce_alert_q, scrub_busy_i,
+                                        mbist_fail, mbist_done, mbist_busy};
+      CSR_SCRUB_INTERVAL:  csr_rdata = {16'd0, scrub_interval_q};
+      CSR_ERR_CNT:         csr_rdata = {ue_cnt_q, ce_cnt_q};
+      CSR_SCRUB_CNT:       csr_rdata = {scrub_pass_cnt_q, scrub_fix_cnt_q};
+      CSR_LAST_ERR:        csr_rdata = {8'd0, last_err_addr_ext, last_err_from_scrub_q,
+                                        last_syndrome_q};
+      CSR_MBIST_FAIL_INFO: csr_rdata = {mbist_fail_cnt, 1'b0, mbist_fail_elem,
+                                        mbist_fail_addr_ext};
+      CSR_MBIST_MASK_LO:   csr_rdata = mbist_fail_mask[31:0];
+      CSR_MBIST_MASK_HI:   csr_rdata = {25'd0, mbist_fail_mask[38:32]};
+      CSR_INJ_MASK_LO:     csr_rdata = inj_mask_q[31:0];
+      CSR_INJ_MASK_HI:     csr_rdata = {25'd0, inj_mask_q[38:32]};
+      CSR_INJ_CTRL:        csr_rdata = {1'b0, inj_sa_val_q, inj_bit_q, inj_addr_q,
+                                        4'd0, inj_arm_q, inj_addr_match_q, inj_mode_q};
+      CSR_INJ_COUNT:       csr_rdata = {16'd0, inj_cnt_q};
+      CSR_VERSION:         csr_rdata = VERSION_WORD;
+      CSR_CONFIG:          csr_rdata = {8'd7, 8'd32, DEPTH[15:0]};
+      CSR_RAW_ECC_LAST:    csr_rdata = {25'd0, raw_ecc_last_q};
+      default:             csr_rdata = 32'd0;
+    endcase
+  end
+
+  // Main sequential controller
+  always @(posedge clk) begin
+    if (!rst_n) begin
+      state_q               <= ST_IDLE;
+      scrub_en_q            <= 1'b0;
+      demand_scrub_en_q     <= 1'b1;
+      mbist_bg_sel_q        <= 2'b00;
+      scrub_interval_q      <= 16'd16;
+      ce_cnt_q              <= 16'd0;
+      ue_cnt_q              <= 16'd0;
+      scrub_fix_cnt_q       <= 16'd0;
+      scrub_pass_cnt_q      <= 16'd0;
+      inj_cnt_q             <= 16'd0;
+      ce_alert_q            <= 1'b0;
+      ue_alert_q            <= 1'b0;
+      last_err_type_q       <= 2'b00;
+      last_syndrome_q       <= 7'd0;
+      last_err_addr_q       <= {ADDR_W{1'b0}};
+      last_err_from_scrub_q <= 1'b0;
+      raw_ecc_last_q        <= 7'd0;
+      inj_mask_q            <= 39'd0;
+      inj_mode_q            <= INJ_OFF;
+      inj_addr_match_q      <= 1'b0;
+      inj_arm_q             <= 1'b0;
+      inj_addr_q            <= 16'd0;
+      inj_bit_q             <= 6'd0;
+      inj_sa_val_q          <= 1'b0;
+      sram_addr_q           <= {ADDR_W{1'b0}};
+      wb_addr_q             <= {ADDR_W{1'b0}};
+      wb_data_q             <= 32'd0;
+      rsp_valid             <= 1'b0;
+      rsp_rdata             <= 32'd0;
+      rsp_err               <= 2'b00;
+    end else begin
+      // Default single-cycle response pulse
+      rsp_valid <= 1'b0;
+      rsp_rdata <= 32'd0;
+      rsp_err   <= 2'b00;
+
+      // Scrub pass counter (saturating)
+      if (scrub_pass_pulse && !cmd_clr_counters) begin
+        if (scrub_pass_cnt_q != 16'hFFFF) begin
+          scrub_pass_cnt_q <= scrub_pass_cnt_q + 16'd1;
+        end
+      end
+
+      // CSR write handling (permitted in ST_IDLE and ST_MBIST)
+      if (csr_fire) begin
+        rsp_valid <= 1'b1;
+        rsp_rdata <= csr_rdata;
+        rsp_err   <= 2'b00;
+      end
+
+      if (csr_wr) begin
+        case (csr_addr)
+          CSR_CTRL: begin
+            scrub_en_q        <= req_wdata[0];
+            demand_scrub_en_q <= req_wdata[1];
+            mbist_bg_sel_q    <= req_wdata[8:7];
+          end
+          CSR_SCRUB_INTERVAL: scrub_interval_q <= req_wdata[15:0];
+          CSR_INJ_MASK_LO:    inj_mask_q[31:0] <= req_wdata;
+          CSR_INJ_MASK_HI:    inj_mask_q[38:32] <= req_wdata[6:0];
+          CSR_INJ_CTRL: begin
+            inj_mode_q       <= req_wdata[1:0];
+            inj_addr_match_q <= req_wdata[2];
+            inj_arm_q        <= req_wdata[3];
+            inj_addr_q       <= req_wdata[23:8];
+            inj_bit_q        <= req_wdata[29:24];
+            inj_sa_val_q     <= req_wdata[30];
+          end
+          default: ;
+        endcase
+      end
+
+      if (cmd_clr_counters) begin
+        ce_cnt_q         <= 16'd0;
+        ue_cnt_q         <= 16'd0;
+        scrub_fix_cnt_q  <= 16'd0;
+        scrub_pass_cnt_q <= 16'd0;
+        inj_cnt_q        <= 16'd0;
+      end
+
+      if (cmd_clr_alerts) begin
+        ce_alert_q            <= 1'b0;
+        ue_alert_q            <= 1'b0;
+        last_err_type_q       <= 2'b00;
+        last_syndrome_q       <= 7'd0;
+        last_err_addr_q       <= {ADDR_W{1'b0}};
+        last_err_from_scrub_q <= 1'b0;
+      end
+
+      // Controller FSM
+      case (state_q)
+        ST_IDLE: begin
+          if (cmd_mbist_start) begin
+            state_q <= ST_MBIST;
+          end else if (host_mem_wr) begin
+            raw_ecc_last_q <= enc_data_o[38:32];
+            rsp_valid      <= 1'b1;
+            rsp_rdata      <= 32'd0;
+            rsp_err        <= 2'b00;
+            if (inj_wr_fire) begin
+              inj_arm_q <= 1'b0;
+              if (inj_cnt_q != 16'hFFFF) begin
+                inj_cnt_q <= inj_cnt_q + 16'd1;
+              end
+            end
+          end else if (host_mem_rd) begin
+            sram_addr_q <= req_addr;
+            state_q     <= ST_HOST_RD_WAIT;
+          end else if (scrub_rd_grant) begin
+            sram_addr_q <= scrub_addr;
+            state_q     <= ST_SCRUB_WAIT;
+          end
+        end
+
+        ST_HOST_RD_WAIT: begin
+          rsp_valid <= 1'b1;
+          rsp_rdata <= dec_data_o;
+          rsp_err   <= dec_err_o;
+
+          if (inj_rd_fire) begin
+            inj_arm_q <= 1'b0;
+            if (inj_cnt_q != 16'hFFFF) begin
+              inj_cnt_q <= inj_cnt_q + 16'd1;
+            end
+          end else if (sa_active) begin
+            if (inj_cnt_q != 16'hFFFF) begin
+              inj_cnt_q <= inj_cnt_q + 16'd1;
+            end
+          end
+
+          if (dec_err_o == 2'b01) begin
+            ce_alert_q            <= 1'b1;
+            last_err_type_q       <= 2'b01;
+            last_syndrome_q       <= dec_syndrome_o;
+            last_err_addr_q       <= sram_addr_q;
+            last_err_from_scrub_q <= 1'b0;
+            if (ce_cnt_q != 16'hFFFF) begin
+              ce_cnt_q <= ce_cnt_q + 16'd1;
+            end
+            if (demand_scrub_en_q) begin
+              wb_data_q <= dec_data_o;
+              wb_addr_q <= sram_addr_q;
+              state_q   <= ST_DEMAND_WB;
+            end else begin
+              state_q <= ST_IDLE;
+            end
+          end else if (dec_err_o == 2'b10) begin
+            ue_alert_q            <= 1'b1;
+            last_err_type_q       <= 2'b10;
+            last_syndrome_q       <= dec_syndrome_o;
+            last_err_addr_q       <= sram_addr_q;
+            last_err_from_scrub_q <= 1'b0;
+            if (ue_cnt_q != 16'hFFFF) begin
+              ue_cnt_q <= ue_cnt_q + 16'd1;
+            end
+            // Never write back on uncorrectable double-bit error
+            state_q <= ST_IDLE;
+          end else begin
+            state_q <= ST_IDLE;
+          end
+        end
+
+        ST_DEMAND_WB: begin
+          if (scrub_fix_cnt_q != 16'hFFFF) begin
+            scrub_fix_cnt_q <= scrub_fix_cnt_q + 16'd1;
+          end
+          state_q <= ST_IDLE;
+        end
+
+        ST_SCRUB_WAIT: begin
+          if (inj_rd_fire) begin
+            inj_arm_q <= 1'b0;
+            if (inj_cnt_q != 16'hFFFF) begin
+              inj_cnt_q <= inj_cnt_q + 16'd1;
+            end
+          end else if (sa_active) begin
+            if (inj_cnt_q != 16'hFFFF) begin
+              inj_cnt_q <= inj_cnt_q + 16'd1;
+            end
+          end
+
+          if (dec_err_o == 2'b01) begin
+            ce_alert_q            <= 1'b1;
+            last_err_type_q       <= 2'b01;
+            last_syndrome_q       <= dec_syndrome_o;
+            last_err_addr_q       <= sram_addr_q;
+            last_err_from_scrub_q <= 1'b1;
+            if (ce_cnt_q != 16'hFFFF) begin
+              ce_cnt_q <= ce_cnt_q + 16'd1;
+            end
+            wb_data_q <= dec_data_o;
+            wb_addr_q <= sram_addr_q;
+            state_q   <= ST_SCRUB_WB;
+          end else if (dec_err_o == 2'b10) begin
+            ue_alert_q            <= 1'b1;
+            last_err_type_q       <= 2'b10;
+            last_syndrome_q       <= dec_syndrome_o;
+            last_err_addr_q       <= sram_addr_q;
+            last_err_from_scrub_q <= 1'b1;
+            if (ue_cnt_q != 16'hFFFF) begin
+              ue_cnt_q <= ue_cnt_q + 16'd1;
+            end
+            // Never write back on uncorrectable double-bit error
+            state_q <= ST_IDLE;
+          end else begin
+            state_q <= ST_IDLE;
+          end
+        end
+
+        ST_SCRUB_WB: begin
+          if (scrub_fix_cnt_q != 16'hFFFF) begin
+            scrub_fix_cnt_q <= scrub_fix_cnt_q + 16'd1;
+          end
+          state_q <= ST_IDLE;
+        end
+
+        ST_MBIST: begin
+          if (mbist_sram_req && !mbist_sram_we) begin
+            sram_addr_q <= mbist_sram_addr;
+          end
+          if (cmd_mbist_abort || !mbist_busy) begin
+            state_q <= ST_IDLE;
+          end
+        end
+
+        default: begin
+          state_q <= ST_IDLE;
+        end
+      endcase
+    end
+  end
+
+`ifdef FORMAL
+  reg f_past_valid;
+  initial f_past_valid = 1'b0;
+
+  always @(posedge clk) begin
+    f_past_valid <= 1'b1;
+    if (!rst_n) begin
+      // Keep reset-time checks clean
+    end else if (f_past_valid && $past(rst_n)) begin
+      // 1. State encoding is always legal (never unreachable 6 or 7)
+      assert(state_q <= ST_MBIST);
+
+      // 2. Single-port ownership: scrub never grants while host or MBIST is active
+      assert(!(scrub_rd_grant && host_mem_rd));
+      assert(!(scrub_rd_grant && host_mem_wr));
+      assert(!(scrub_rd_grant && mbist_busy));
+
+      // 3. Double-bit uncorrectable error (UE) NEVER transitions into a write-back state
+      if (($past(state_q) == ST_HOST_RD_WAIT) && ($past(dec_err_o) == 2'b10)) begin
+        assert(state_q == ST_IDLE);
+      end
+      if (($past(state_q) == ST_SCRUB_WAIT) && ($past(dec_err_o) == 2'b10)) begin
+        assert(state_q == ST_IDLE);
+      end
+
+      // 4. Write-back states always write and return directly to ST_IDLE
+      if ($past(state_q) == ST_DEMAND_WB || $past(state_q) == ST_SCRUB_WB) begin
+        assert(state_q == ST_IDLE);
+      end
+
+      // 5. Monotonic saturating counters (never wrap from FFFF to 0000 unless cleared)
+      if (!$past(cmd_clr_counters)) begin
+        if ($past(ce_cnt_q) == 16'hFFFF)         assert(ce_cnt_q == 16'hFFFF);
+        if ($past(ue_cnt_q) == 16'hFFFF)         assert(ue_cnt_q == 16'hFFFF);
+        if ($past(scrub_fix_cnt_q) == 16'hFFFF)  assert(scrub_fix_cnt_q == 16'hFFFF);
+        if ($past(scrub_pass_cnt_q) == 16'hFFFF) assert(scrub_pass_cnt_q == 16'hFFFF);
+        if ($past(inj_cnt_q) == 16'hFFFF)        assert(inj_cnt_q == 16'hFFFF);
+      end
+
+      // 6. Write-back path NEVER re-applies one-shot write injector
+      if (state_q == ST_DEMAND_WB || state_q == ST_SCRUB_WB) begin
+        assert(!inj_wr_fire);
+      end
+
+      // 7. Alerts only clear on explicit clr_alerts (or reset)
+      if (!$past(cmd_clr_alerts)) begin
+        if ($past(ce_alert_q)) assert(ce_alert_q);
+        if ($past(ue_alert_q)) assert(ue_alert_q);
+      end
+    end
+  end
+`endif
+
+endmodule

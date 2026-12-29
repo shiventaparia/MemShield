@@ -1,0 +1,69 @@
+# chipflow (noslacklabs/tapeout-automation) project config for MemShield.
+# Targets open IHP SG13G2 (sg13g2_stdcell) via LibreLane 3.0.19.
+# Lives at repository root because chipflow forbids '..' in relative source paths.
+schema_version = 1
+
+[project]
+name = "memshield"
+top = "memshield_top"
+sources = [
+    "rtl/prim_secded_39_32_enc.sv",
+    "rtl/prim_secded_39_32_dec.sv",
+    "rtl/memshield_mbist.sv",
+    "rtl/memshield_scrubber.sv",
+    "rtl/memshield_sram_ff.sv",
+    "rtl/memshield_ctrl.sv",
+    "rtl/memshield_top.sv",
+]
+
+[technology]
+id = "librelane"
+pdk = "ihp-sg13g2"
+scl = "sg13g2_stdcell"
+mode = "development"
+
+[clock]
+port = "clk"
+period_ns = 20.0
+transition_ns = 0.15
+uncertainty_ns = 0.25
+
+[reset]
+port = "rst_n"
+kind = "synchronous"
+active = "low"
+
+[io]
+input_transition_ns = 0.2
+inputs = [
+    { port = "rst_n", min_ns = 1.0, max_ns = 4.0 },
+    { port = "req_valid", min_ns = 1.0, max_ns = 4.0 },
+    { port = "req_we", min_ns = 1.0, max_ns = 4.0 },
+    { port = "req_is_csr", min_ns = 1.0, max_ns = 4.0 },
+    { port = "req_addr", width = 4, min_ns = 1.0, max_ns = 4.0 },
+    { port = "req_wdata", width = 32, min_ns = 1.0, max_ns = 4.0 },
+]
+outputs = [
+    { port = "req_ready", min_ns = 1.0, max_ns = 4.0, load_pf = 0.006 },
+    { port = "rsp_valid", min_ns = 1.0, max_ns = 4.0, load_pf = 0.006 },
+    { port = "rsp_rdata", width = 32, min_ns = 1.0, max_ns = 4.0, load_pf = 0.006 },
+    { port = "rsp_err", width = 2, min_ns = 1.0, max_ns = 4.0, load_pf = 0.006 },
+    { port = "irq_ce", min_ns = 1.0, max_ns = 4.0, load_pf = 0.006 },
+    { port = "irq_ue", min_ns = 1.0, max_ns = 4.0, load_pf = 0.006 },
+    { port = "mbist_busy", min_ns = 1.0, max_ns = 4.0, load_pf = 0.006 },
+    { port = "mbist_done", min_ns = 1.0, max_ns = 4.0, load_pf = 0.006 },
+    { port = "mbist_fail", min_ns = 1.0, max_ns = 4.0, load_pf = 0.006 },
+]
+
+[floorplan]
+core_utilization_pct = 45.0
+target_density_pct = 50.0
+
+[verification]
+rtl_tests = [
+    { testbench = "tb/memshield_chipflow_tb.sv", expected_passes = 8, instance = "memshield_chipflow_tb.dut" },
+]
+
+[build]
+root = "builds"
+timeout_seconds = 3600.0

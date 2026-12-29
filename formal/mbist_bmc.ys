@@ -1,0 +1,4 @@
+read -formal -sv rtl/memshield_mbist.sv
+read -formal -sv formal/mbist_formal.sv
+prep -top mbist_formal
+write_smt2 -wires build/mbist_formal.smt2

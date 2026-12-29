@@ -1,0 +1,233 @@
+// Copyright 2026 Shiven Taparia
+// Licensed under the Apache License, Version 2.0 (SPDX-License-Identifier: Apache-2.0)
+//
+// March C- Memory BIST engine operating directly on full 39-bit codewords
+// (32 data bits + 7 ECC check bits) so both data and parity bitcells are tested.
+//
+// Canonical March C- sequence (6 elements, 10N SRAM accesses):
+//   M0: up   (w0)
+//   M1: up   (r0, w1)
+//   M2: up   (r1, w0)
+//   M3: down (r0, w1)
+//   M4: down (r1, w0)
+//   M5: up   (r0)
+//
+// Targets a single-port SRAM with 1-cycle synchronous read latency.
+// Leaves all words cleared to 39'h0 (valid SECDED(39,32) codeword for 32'h0).
+
+module memshield_mbist #(
+  parameter integer ADDR_W = 4,
+  parameter integer DATA_W = 39
+) (
+  input  wire              clk,
+  input  wire              rst_n,
+  input  wire              start,
+  input  wire              abort,
+  input  wire              clr_status,
+  input  wire [1:0]        bg_sel,
+
+  // SRAM interface (active while busy == 1'b1)
+  output wire              sram_req,
+  output wire              sram_we,
+  output wire [ADDR_W-1:0] sram_addr,
+  output wire [DATA_W-1:0] sram_wdata,
+  input  wire [DATA_W-1:0] sram_rdata,
+
+  // Status & diagnostics
+  output wire              busy,
+  output wire              done,
+  output wire              fail,
+  output wire [2:0]        elem,
+  output wire [ADDR_W-1:0] fail_addr,
+  output wire [2:0]        fail_elem,
+  output wire [DATA_W-1:0] fail_mask,
+  output wire [11:0]       fail_cnt
+);
+
+  localparam [ADDR_W-1:0] LAST_ADDR = {ADDR_W{1'b1}};
+  localparam [ADDR_W-1:0] ZERO_ADDR = {ADDR_W{1'b0}};
+  localparam [ADDR_W-1:0] ONE_ADDR  = {{(ADDR_W-1){1'b0}}, 1'b1};
+
+  localparam [2:0] BIST_IDLE  = 3'd0;
+  localparam [2:0] BIST_READ  = 3'd1;
+  localparam [2:0] BIST_CHECK = 3'd2;
+  localparam [2:0] BIST_WRITE = 3'd3;
+
+  localparam [2:0] ELEM_M0 = 3'd0; // up   (w0)
+  localparam [2:0] ELEM_M1 = 3'd1; // up   (r0, w1)
+  localparam [2:0] ELEM_M2 = 3'd2; // up   (r1, w0)
+  localparam [2:0] ELEM_M3 = 3'd3; // down (r0, w1)
+  localparam [2:0] ELEM_M4 = 3'd4; // down (r1, w0)
+  localparam [2:0] ELEM_M5 = 3'd5; // up   (r0)
+
+  reg [2:0]        state_q;
+  reg [2:0]        elem_q;
+  reg [ADDR_W-1:0] addr_q;
+  reg              done_q;
+  reg              fail_q;
+  reg [ADDR_W-1:0] fail_addr_q;
+  reg [2:0]        fail_elem_q;
+  reg [DATA_W-1:0] fail_mask_q;
+  reg [11:0]       fail_cnt_q;
+
+  reg [1:0]        bg_sel_q;
+
+  // Data backgrounds for word-oriented March C-:
+  //   00: solid 0 (canonical 10N March C-)
+  //   01: alternating 01 (catches adjacent / even-odd intra-word CF)
+  //   10: 0011 pattern
+  //   11: 00001111 pattern
+  reg [DATA_W-1:0] bg_word;
+  always @(*) begin
+    case (bg_sel_q)
+      2'b00:   bg_word = {DATA_W{1'b0}};
+      2'b01:   bg_word = 39'h2A_AAAA_AAAA;
+      2'b10:   bg_word = 39'h33_3333_3333;
+      default: bg_word = 39'h0F_0F0F_0F0F;
+    endcase
+  end
+
+  wire expect_one = (elem_q == ELEM_M2) || (elem_q == ELEM_M4);
+  wire write_one  = (elem_q == ELEM_M1) || (elem_q == ELEM_M3);
+  wire dir_down   = (elem_q == ELEM_M3) || (elem_q == ELEM_M4);
+
+  wire [DATA_W-1:0] expect_word = expect_one ? ~bg_word : bg_word;
+  wire [DATA_W-1:0] write_word  = write_one  ? ~bg_word : bg_word;
+  wire [DATA_W-1:0] mismatch    = sram_rdata ^ expect_word;
+  wire              has_err     = |mismatch;
+
+  assign busy       = (state_q != BIST_IDLE);
+  assign done       = done_q;
+  assign fail       = fail_q;
+  assign elem       = elem_q;
+  assign fail_addr  = fail_addr_q;
+  assign fail_elem  = fail_elem_q;
+  assign fail_mask  = fail_mask_q;
+  assign fail_cnt   = fail_cnt_q;
+
+  assign sram_req   = (state_q == BIST_READ) || (state_q == BIST_WRITE);
+  assign sram_we    = (state_q == BIST_WRITE);
+  assign sram_addr  = addr_q;
+  assign sram_wdata = write_word;
+
+  always @(posedge clk) begin
+    if (!rst_n) begin
+      state_q     <= BIST_IDLE;
+      elem_q      <= ELEM_M0;
+      addr_q      <= ZERO_ADDR;
+      bg_sel_q    <= 2'b00;
+      done_q      <= 1'b0;
+      fail_q      <= 1'b0;
+      fail_addr_q <= ZERO_ADDR;
+      fail_elem_q <= 3'd0;
+      fail_mask_q <= {DATA_W{1'b0}};
+      fail_cnt_q  <= 12'd0;
+    end else if (abort && (state_q != BIST_IDLE)) begin
+      state_q <= BIST_IDLE;
+      elem_q  <= ELEM_M0;
+      addr_q  <= ZERO_ADDR;
+      done_q  <= 1'b0;
+    end else begin
+      case (state_q)
+        BIST_IDLE: begin
+          if (clr_status) begin
+            done_q      <= 1'b0;
+            fail_q      <= 1'b0;
+            fail_addr_q <= ZERO_ADDR;
+            fail_elem_q <= 3'd0;
+            fail_mask_q <= {DATA_W{1'b0}};
+            fail_cnt_q  <= 12'd0;
+          end
+          if (start) begin
+            state_q     <= BIST_WRITE;
+            elem_q      <= ELEM_M0;
+            addr_q      <= ZERO_ADDR;
+            bg_sel_q    <= bg_sel;
+            done_q      <= 1'b0;
+            fail_q      <= 1'b0;
+            fail_addr_q <= ZERO_ADDR;
+            fail_elem_q <= 3'd0;
+            fail_mask_q <= {DATA_W{1'b0}};
+            fail_cnt_q  <= 12'd0;
+          end
+        end
+
+        BIST_READ: begin
+          state_q <= BIST_CHECK;
+        end
+
+        BIST_CHECK: begin
+          if (has_err) begin
+            if (!fail_q) begin
+              fail_addr_q <= addr_q;
+              fail_elem_q <= elem_q;
+              fail_mask_q <= mismatch;
+            end
+            fail_q <= 1'b1;
+            if (fail_cnt_q != 12'hFFF) begin
+              fail_cnt_q <= fail_cnt_q + 12'd1;
+            end
+          end
+
+          if (elem_q == ELEM_M5) begin
+            if (addr_q == LAST_ADDR) begin
+              state_q <= BIST_IDLE;
+              done_q  <= 1'b1;
+            end else begin
+              addr_q  <= addr_q + ONE_ADDR;
+              state_q <= BIST_READ;
+            end
+          end else begin
+            // Elements M1..M4 follow read with write at the same address.
+            state_q <= BIST_WRITE;
+          end
+        end
+
+        BIST_WRITE: begin
+          if (elem_q == ELEM_M0) begin
+            if (addr_q == LAST_ADDR) begin
+              elem_q  <= ELEM_M1;
+              addr_q  <= ZERO_ADDR;
+              state_q <= BIST_READ;
+            end else begin
+              addr_q  <= addr_q + ONE_ADDR;
+              state_q <= BIST_WRITE;
+            end
+          end else if (dir_down) begin
+            if (addr_q == ZERO_ADDR) begin
+              if (elem_q == ELEM_M3) begin
+                elem_q  <= ELEM_M4;
+                addr_q  <= LAST_ADDR;
+              end else begin
+                elem_q  <= ELEM_M5;
+                addr_q  <= ZERO_ADDR;
+              end
+            end else begin
+              addr_q <= addr_q - ONE_ADDR;
+            end
+            state_q <= BIST_READ;
+          end else begin
+            // Elements M1 and M2 advance upward.
+            if (addr_q == LAST_ADDR) begin
+              if (elem_q == ELEM_M1) begin
+                elem_q  <= ELEM_M2;
+                addr_q  <= ZERO_ADDR;
+              end else begin
+                elem_q  <= ELEM_M3;
+                addr_q  <= LAST_ADDR;
+              end
+            end else begin
+              addr_q <= addr_q + ONE_ADDR;
+            end
+            state_q <= BIST_READ;
+          end
+        end
+
+        default: begin
+          state_q <= BIST_IDLE;
+        end
+      endcase
+    end
+  end
+
+endmodule

@@ -1,0 +1,101 @@
+name: ASIC RTL-to-GDS (chipflow / IHP SG13G2)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "rtl/**"
+      - "tb/memshield_chipflow_tb.sv"
+      - "chip.toml"
+      - ".github/workflows/asic-chipflow.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: chipflow-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  chipflow-ihp:
+    name: Build & verify GDSII on IHP SG13G2 (LibreLane)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      PREFIX: ${{ github.workspace }}/../chipflow-open
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check out chipflow (noslacklabs/tapeout-automation)
+        uses: actions/checkout@v4
+        with:
+          repository: noslacklabs/tapeout-automation
+          path: .chipflow
+
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c  # v32.1.1
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+
+      - name: Install pinned LibreLane, OpenSTA, KLayout, Magic, Netgen & IHP SG13G2 PDK
+        run: .chipflow/scripts/setup-open-toolchain.sh "$PREFIX"
+
+      - name: Run chipflow RTL-to-GDS build and post-route SDF verification
+        id: build
+        run: |
+          . "$PREFIX/env.sh"
+          set +e
+          chipflow build chip.toml --json > build_chipflow.json
+          RC=$?
+          set -e
+          echo "rc=$RC" >> "$GITHUB_OUTPUT"
+          echo "chipflow exit code: $RC"
+          cat build_chipflow.json
+          chipflow report . --format html --out chipflow_report.html || true
+          exit "$RC"
+
+      - name: Summarize build & copy final outputs
+        if: always()
+        run: |
+          mkdir -p chipflow_artifacts
+          cp -f build_chipflow.json chipflow_report.html chipflow_artifacts/ 2>/dev/null || true
+          find builds -maxdepth 4 -type f \( -name "result.json" -o -name "metrics.json" -o -name "*.rpt" -o -name "*.sdc" -o -name "*.log" -o -name "summary*" \) -exec cp --parents {} chipflow_artifacts/ \; 2>/dev/null || true
+          find builds -path "*/final/*" -type f \( -name "*.gds" -o -name "*.def" -o -name "*.lef" -o -name "*.spef" -o -name "*.sdf" -o -name "*.nl.v" -o -name "*.pnl.v" -o -name "*.sdc" -o -name "*.json" \) -exec cp --parents {} chipflow_artifacts/ \; 2>/dev/null || true
+          if [ -f build_chipflow.json ]; then
+            python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY" || true
+          import json
+          data = json.load(open("build_chipflow.json"))
+          print("### chipflow IHP SG13G2 Summary")
+          print(f"- Status: `{data.get('status')}` (exit `{data.get('exit_code')}`)")
+          print(f"- Build dir: `{data.get('build_dir')}`")
+          for c in data.get("checks", []):
+              print(f"- `{c.get('id')}`: **{c.get('status')}** — {c.get('message', '')}")
+          PY
+          fi
+
+      - name: Render GDSII preview PNG (if KLayout Python module available)
+        if: always()
+        run: |
+          GDS=$(find builds -path "*/final/gds/*.gds" 2>/dev/null | head -n 1 || true)
+          if [ -n "$GDS" ]; then
+            LD_LIBRARY_PATH="$PREFIX/runtime-libs/lib" "$PREFIX/venv/bin/python" - "$GDS" chipflow_artifacts/memshield_gds.png <<'PY' || true
+          import sys
+          import klayout.lay as lay
+          gds_path, out_png = sys.argv[1], sys.argv[2]
+          view = lay.LayoutView()
+          view.load_layout(gds_path, 0)
+          view.max_hier()
+          view.zoom_fit()
+          view.save_image(out_png, 1400, 1400)
+          print("Rendered", out_png)
+          PY
+          fi
+
+      - name: Upload chipflow ASIC evidence & GDSII artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: memshield-ihp-sg13g2-chipflow
+          path: chipflow_artifacts/
+          if-no-files-found: warn

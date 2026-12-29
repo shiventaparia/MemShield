@@ -1,0 +1,154 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 620" font-family="Inter, Segoe UI, Arial, sans-serif">
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,1 L9,5 L0,9 z" fill="#475569"/>
+    </marker>
+    <marker id="arrBlue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,1 L9,5 L0,9 z" fill="#0284c7"/>
+    </marker>
+    <marker id="arrRed" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,1 L9,5 L0,9 z" fill="#dc2626"/>
+    </marker>
+    <marker id="arrGrn" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,1 L9,5 L0,9 z" fill="#059669"/>
+    </marker>
+    <filter id="shadow" x="-5%" y="-5%" width="110%" height="115%">
+      <feDropShadow dx="0" dy="2" stdDeviation="3" flood-color="#0f172a" flood-opacity="0.08"/>
+    </filter>
+  </defs>
+
+  <rect width="1120" height="620" fill="#f8fafc" rx="12"/>
+  <text x="28" y="36" font-size="20" font-weight="700" fill="#0f172a">MemShield Architecture — ECC + Scrubbing + March C− MBIST Controller</text>
+  <text x="28" y="57" font-size="12.5" fill="#475569">Single shared OpenTitan SECDED(39,32) encoder/decoder · 1-cycle pipelined CE repair · strict UE non-writeback · host-priority arbiter · flat Verilog macro for IHP SG13G2</text>
+
+  <!-- Outer macro frame -->
+  <rect x="195" y="78" width="895" height="512" rx="12" fill="#ffffff" stroke="#94a3b8" stroke-width="1.5" stroke-dasharray="6,4"/>
+  <text x="212" y="100" font-size="11.5" font-weight="700" fill="#64748b">memshield_top (default ADDR_W = 4, 16 × 39-bit = 64 B payload + 7-bit ECC)</text>
+
+  <!-- ctrl frame -->
+  <rect x="215" y="114" width="665" height="456" rx="10" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="1.2"/>
+  <text x="230" y="135" font-size="11.5" font-weight="700" fill="#334155">memshield_ctrl</text>
+
+  <!-- Host Interface (left) -->
+  <rect x="24" y="160" width="142" height="215" rx="8" fill="#0f172a" filter="url(#shadow)"/>
+  <text x="95" y="186" font-size="13" font-weight="700" fill="#ffffff" text-anchor="middle">Host Bus</text>
+  <text x="95" y="205" font-size="10.5" fill="#94a3b8" text-anchor="middle">valid / ready</text>
+  <text x="38" y="232" font-size="11" fill="#e2e8f0">req_valid, req_we</text>
+  <text x="38" y="250" font-size="11" fill="#e2e8f0">req_is_csr</text>
+  <text x="38" y="268" font-size="11" fill="#e2e8f0">req_addr[3:0]</text>
+  <text x="38" y="286" font-size="11" fill="#e2e8f0">req_wdata[31:0]</text>
+  <line x1="36" y1="300" x2="154" y2="300" stroke="#334155"/>
+  <text x="38" y="320" font-size="11" fill="#7dd3fc">req_ready</text>
+  <text x="38" y="338" font-size="11" fill="#7dd3fc">rsp_valid, rsp_err[1:0]</text>
+  <text x="38" y="356" font-size="11" fill="#7dd3fc">rsp_rdata[31:0]</text>
+
+  <!-- Alert/Status outputs (bottom left) -->
+  <rect x="24" y="420" width="142" height="125" rx="8" fill="#1e293b" filter="url(#shadow)"/>
+  <text x="95" y="444" font-size="12.5" font-weight="700" fill="#ffffff" text-anchor="middle">Alerts &amp; Status</text>
+  <text x="38" y="468" font-size="11" fill="#fbbf24">irq_ce (sticky)</text>
+  <text x="38" y="486" font-size="11" fill="#f87171">irq_ue (sticky)</text>
+  <text x="38" y="504" font-size="11" fill="#34d399">mbist_busy</text>
+  <text x="38" y="522" font-size="11" fill="#34d399">mbist_done / fail</text>
+
+  <!-- CSR Bank & Telemetry -->
+  <rect x="236" y="156" width="198" height="170" rx="8" fill="#e0f2fe" stroke="#0284c7" stroke-width="1.5" filter="url(#shadow)"/>
+  <text x="335" y="179" font-size="13" font-weight="700" fill="#0c4a6e" text-anchor="middle">CSR Bank (16 × 32-bit)</text>
+  <text x="248" y="200" font-size="10.5" fill="#0f172a">• CTRL / STATUS / CONFIG</text>
+  <text x="248" y="218" font-size="10.5" fill="#0f172a">• SCRUB_INTERVAL (16-bit)</text>
+  <text x="248" y="236" font-size="10.5" fill="#0f172a">• ERR_CNT: CE/UE (saturating)</text>
+  <text x="248" y="254" font-size="10.5" fill="#0f172a">• SCRUB_CNT: fix / pass</text>
+  <text x="248" y="272" font-size="10.5" fill="#0f172a">• LAST_ERR: syn[6:0], src, addr</text>
+  <text x="248" y="290" font-size="10.5" fill="#0f172a">• MBIST_FAIL_INFO &amp; 39b mask</text>
+  <text x="248" y="308" font-size="10.5" fill="#0f172a">• INJ_MASK / INJ_CTRL / CNT</text>
+
+  <!-- Controller FSM & Arbiter -->
+  <rect x="236" y="346" width="198" height="118" rx="8" fill="#ede9fe" stroke="#7c3aed" stroke-width="1.5" filter="url(#shadow)"/>
+  <text x="335" y="369" font-size="13" font-weight="700" fill="#4c1d95" text-anchor="middle">6-State Arbiter FSM</text>
+  <text x="248" y="390" font-size="10.5" fill="#1e1b4b">ST_IDLE · ST_HOST_RD_WAIT</text>
+  <text x="248" y="407" font-size="10.5" fill="#1e1b4b">ST_DEMAND_WB · ST_SCRUB_WAIT</text>
+  <text x="248" y="424" font-size="10.5" fill="#1e1b4b">ST_SCRUB_WB · ST_MBIST</text>
+  <text x="248" y="446" font-size="10" font-weight="600" fill="#6d28d9">Host priority · atomic repair WB</text>
+
+  <!-- Autonomous Scrubber -->
+  <rect x="236" y="482" width="198" height="72" rx="8" fill="#dcfce7" stroke="#059669" stroke-width="1.5" filter="url(#shadow)"/>
+  <text x="335" y="504" font-size="12.5" font-weight="700" fill="#064e3b" text-anchor="middle">memshield_scrubber</text>
+  <text x="335" y="523" font-size="10.5" fill="#065f46" text-anchor="middle">periodic / scrub_once sweep</text>
+  <text x="335" y="540" font-size="10" fill="#047857" text-anchor="middle">pauses cleanly during MBIST</text>
+
+  <!-- OpenTitan Encoder -->
+  <rect x="466" y="156" width="186" height="82" rx="8" fill="#dbeafe" stroke="#2563eb" stroke-width="1.6" filter="url(#shadow)"/>
+  <text x="559" y="178" font-size="12" font-weight="700" fill="#1e3a8a" text-anchor="middle">prim_secded_39_32_enc</text>
+  <text x="559" y="196" font-size="10.5" fill="#1e40af" text-anchor="middle">OpenTitan Apache-2.0</text>
+  <text x="559" y="214" font-size="10.5" fill="#1e3a8a" text-anchor="middle">32b → 39b (82 XOR gates)</text>
+  <text x="559" y="229" font-size="9.5" fill="#3b82f6" text-anchor="middle">shared: host write + repair WB</text>
+
+  <!-- Fault Injector (Write & Read) -->
+  <rect x="684" y="156" width="174" height="110" rx="8" fill="#fee2e2" stroke="#dc2626" stroke-width="1.5" filter="url(#shadow)"/>
+  <text x="771" y="178" font-size="12" font-weight="700" fill="#991b1b" text-anchor="middle">Fault Injector</text>
+  <text x="696" y="198" font-size="10" fill="#7f1d1d">00: disabled</text>
+  <text x="696" y="214" font-size="10" fill="#7f1d1d">01: 1-shot WR XOR (SEU/MBU)</text>
+  <text x="696" y="230" font-size="10" fill="#7f1d1d">10: 1-shot RD XOR (disturb)</text>
+  <text x="696" y="246" font-size="10" fill="#7f1d1d">11: persistent stuck-at</text>
+  <text x="696" y="260" font-size="9.5" fill="#b91c1c">bypassed on repair write-back</text>
+
+  <!-- OpenTitan Decoder -->
+  <rect x="466" y="280" width="186" height="92" rx="8" fill="#dbeafe" stroke="#2563eb" stroke-width="1.6" filter="url(#shadow)"/>
+  <text x="559" y="302" font-size="12" font-weight="700" fill="#1e3a8a" text-anchor="middle">prim_secded_39_32_dec</text>
+  <text x="559" y="320" font-size="10.5" fill="#1e40af" text-anchor="middle">OpenTitan Apache-2.0</text>
+  <text x="559" y="338" font-size="10.5" fill="#1e3a8a" text-anchor="middle">39b → 32b + syn[6:0] + err[1:0]</text>
+  <text x="559" y="356" font-size="9.5" fill="#dc2626" text-anchor="middle">err=10 (UE) blocks write-back</text>
+
+  <!-- Repair Holding Reg -->
+  <rect x="466" y="394" width="186" height="54" rx="7" fill="#fef3c7" stroke="#d97706" stroke-width="1.4" filter="url(#shadow)"/>
+  <text x="559" y="416" font-size="11.5" font-weight="700" fill="#92400e" text-anchor="middle">wb_data_q [31:0]</text>
+  <text x="559" y="434" font-size="10" fill="#b45309" text-anchor="middle">breaks dec → enc timing path</text>
+
+  <!-- March C- MBIST Engine -->
+  <rect x="466" y="472" width="392" height="82" rx="8" fill="#ecfdf5" stroke="#059669" stroke-width="1.6" filter="url(#shadow)"/>
+  <text x="662" y="495" font-size="13" font-weight="700" fill="#064e3b" text-anchor="middle">memshield_mbist — Canonical March C− (10N)</text>
+  <text x="662" y="514" font-size="10.5" fill="#065f46" text-anchor="middle">M0: ⇑(w0) · M1: ⇑(r0,w1) · M2: ⇑(r1,w0) · M3: ⇓(r0,w1) · M4: ⇓(r1,w0) · M5: ⇑(r0)</text>
+  <text x="662" y="534" font-size="10" fill="#047857" text-anchor="middle">Full 39-bit raw codeword testing · 4 selectable backgrounds (00 / 2A / 33 / 0F) · 240 cyc @ DEPTH=16</text>
+
+  <!-- SRAM Mux -->
+  <rect x="708" y="302" width="136" height="122" rx="8" fill="#334155" filter="url(#shadow)"/>
+  <text x="776" y="328" font-size="12" font-weight="700" fill="#ffffff" text-anchor="middle">SRAM Port</text>
+  <text x="776" y="346" font-size="12" font-weight="700" fill="#ffffff" text-anchor="middle">MUX</text>
+  <text x="776" y="370" font-size="10" fill="#cbd5e1" text-anchor="middle">1. Host WR/RD</text>
+  <text x="776" y="386" font-size="10" fill="#cbd5e1" text-anchor="middle">2. Scrub / Repair WB</text>
+  <text x="776" y="402" font-size="10" fill="#cbd5e1" text-anchor="middle">3. March C− MBIST</text>
+
+  <!-- SRAM Array -->
+  <rect x="910" y="250" width="160" height="210" rx="10" fill="#0f766e" filter="url(#shadow)"/>
+  <text x="990" y="282" font-size="13.5" font-weight="700" fill="#ffffff" text-anchor="middle">memshield_sram_ff</text>
+  <text x="990" y="304" font-size="11" fill="#ccfbf1" text-anchor="middle">16 × 39-bit array</text>
+  <rect x="928" y="320" width="90" height="90" rx="4" fill="#14b8a6" stroke="#ccfbf1"/>
+  <text x="973" y="362" font-size="10.5" font-weight="700" fill="#042f2e" text-anchor="middle">32-bit</text>
+  <text x="973" y="377" font-size="10.5" font-weight="700" fill="#042f2e" text-anchor="middle">Data</text>
+  <rect x="1020" y="320" width="32" height="90" rx="4" fill="#fbbf24" stroke="#fef3c7"/>
+  <text x="1036" y="362" font-size="9.5" font-weight="700" fill="#78350f" text-anchor="middle">7b</text>
+  <text x="1036" y="376" font-size="9.5" font-weight="700" fill="#78350f" text-anchor="middle">ECC</text>
+  <text x="990" y="434" font-size="10" fill="#99f6e4" text-anchor="middle">1-cycle sync read</text>
+  <text x="990" y="449" font-size="10" fill="#99f6e4" text-anchor="middle">624 storage FFs + reset</text>
+
+  <!-- Connections -->
+  <line x1="166" y1="242" x2="234" y2="242" stroke="#0284c7" stroke-width="2.2" marker-end="url(#arrBlue)"/>
+  <line x1="234" y1="366" x2="166" y2="366" stroke="#475569" stroke-width="2" marker-end="url(#arr)"/>
+  <line x1="236" y1="444" x2="166" y2="480" stroke="#475569" stroke-width="2" marker-end="url(#arr)"/>
+  <line x1="434" y1="196" x2="464" y2="196" stroke="#0284c7" stroke-width="2" marker-end="url(#arrBlue)"/>
+  <line x1="652" y1="196" x2="682" y2="196" stroke="#dc2626" stroke-width="2" marker-end="url(#arrRed)"/>
+  <line x1="771" y1="266" x2="771" y2="300" stroke="#dc2626" stroke-width="2" marker-end="url(#arrRed)"/>
+  <line x1="708" y1="330" x2="654" y2="330" stroke="#0284c7" stroke-width="2" marker-end="url(#arrBlue)"/>
+  <line x1="559" y1="372" x2="559" y2="392" stroke="#d97706" stroke-width="2" marker-end="url(#arr)"/>
+  <path d="M466,421 L450,421 L450,214 L464,214" fill="none" stroke="#d97706" stroke-width="2" marker-end="url(#arr)"/>
+  <line x1="335" y1="482" x2="335" y2="466" stroke="#059669" stroke-width="2" marker-end="url(#arrGrn)"/>
+  <path d="M776,472 L776,426" fill="none" stroke="#059669" stroke-width="2" marker-end="url(#arrGrn)"/>
+  <line x1="844" y1="340" x2="908" y2="340" stroke="#0f766e" stroke-width="2.4" marker-end="url(#arr)"/>
+  <line x1="908" y1="382" x2="844" y2="382" stroke="#0f766e" stroke-width="2.4" marker-end="url(#arr)"/>
+  <text x="876" y="332" font-size="9.5" fill="#0f766e" text-anchor="middle">wdata[38:0]</text>
+  <text x="876" y="396" font-size="9.5" fill="#0f766e" text-anchor="middle">rdata[38:0]</text>
+  <path d="M466,312 L434,312" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
+  <text x="450" y="305" font-size="9" fill="#475569" text-anchor="middle">err/syn</text>
+
+  <!-- Bottom note -->
+  <text x="28" y="606" font-size="11" fill="#64748b">Source: shiventaparia/MemShield · Apache-2.0 · OpenTitan prim_secded_39_32_enc.sv &amp; dec.sv (verbatim) · chipflow / LibreLane IHP SG13G2</text>
+</svg>

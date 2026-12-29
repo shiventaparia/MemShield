@@ -1,0 +1,11 @@
+MemShield
+Copyright 2026 Shiven Taparia
+
+This product includes software developed by the OpenTitan project (lowRISC contributors):
+  - rtl/prim_secded_39_32_enc.sv
+  - rtl/prim_secded_39_32_dec.sv
+Source: https://github.com/lowRISC/opentitan/tree/master/hw/ip/prim/rtl
+Licensed under the Apache License, Version 2.0 (SPDX-License-Identifier: Apache-2.0).
+
+The ASIC RTL-to-GDS workflow targets chipflow (noslacklabs/tapeout-automation),
+licensed under the Apache License, Version 2.0, Copyright 2026 NoSlack Labs.

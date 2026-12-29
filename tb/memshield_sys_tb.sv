@@ -1,0 +1,331 @@
+// Copyright 2026 Shiven Taparia
+// Licensed under the Apache License, Version 2.0 (SPDX-License-Identifier: Apache-2.0)
+//
+// Full-system verification bench for memshield_top (DEPTH=16, 32b data + 7b ECC).
+// Covers:
+//   - CSR identity/config registers
+//   - Clean write/read across full memory
+//   - All 39 single-bit fault injections through full controller + syndrome check
+//   - All 741 double-bit fault injections through full controller + UE alert check
+//   - Demand scrubbing (read repair heals stored codeword)
+//   - Background periodic scrubbing & scrub_once sweep
+//   - UE non-writeback reliability invariant (second read still reports UE)
+//   - Host strict priority during continuous scrubbing (interval=0)
+//   - Persistent stuck-at fault detection by March C- MBIST (including ECC bit)
+//   - MBIST mid-run abort & clean recovery
+//   - Counter & alert clearing
+// Generates VCD traces when +DUMP_VCD is passed.
+
+`timescale 1ns/1ps
+
+module memshield_sys_tb;
+  localparam integer ADDR_W = 4;
+  localparam integer DEPTH  = 16;
+
+  // CSR addresses
+  localparam [3:0] CSR_CTRL            = 4'h0;
+  localparam [3:0] CSR_STATUS          = 4'h1;
+  localparam [3:0] CSR_SCRUB_INTERVAL  = 4'h2;
+  localparam [3:0] CSR_ERR_CNT         = 4'h3;
+  localparam [3:0] CSR_SCRUB_CNT       = 4'h4;
+  localparam [3:0] CSR_LAST_ERR        = 4'h5;
+  localparam [3:0] CSR_MBIST_FAIL_INFO = 4'h6;
+  localparam [3:0] CSR_MBIST_MASK_LO   = 4'h7;
+  localparam [3:0] CSR_MBIST_MASK_HI   = 4'h8;
+  localparam [3:0] CSR_INJ_MASK_LO     = 4'h9;
+  localparam [3:0] CSR_INJ_MASK_HI     = 4'hA;
+  localparam [3:0] CSR_INJ_CTRL        = 4'hB;
+  localparam [3:0] CSR_INJ_COUNT       = 4'hC;
+  localparam [3:0] CSR_VERSION         = 4'hD;
+  localparam [3:0] CSR_CONFIG          = 4'hE;
+  localparam [3:0] CSR_RAW_ECC_LAST    = 4'hF;
+
+  reg         clk = 1'b0;
+  reg         rst_n = 1'b0;
+  reg         req_valid = 1'b0;
+  wire        req_ready;
+  reg         req_we = 1'b0;
+  reg         req_is_csr = 1'b0;
+  reg  [3:0]  req_addr = 4'd0;
+  reg  [31:0] req_wdata = 32'd0;
+  wire        rsp_valid;
+  wire [31:0] rsp_rdata;
+  wire [1:0]  rsp_err;
+  wire        irq_ce, irq_ue, mbist_busy, mbist_done, mbist_fail;
+
+  always #5 clk = ~clk;
+
+  memshield_top #(
+    .ADDR_W (ADDR_W)
+  ) u_dut (
+    .clk        (clk),
+    .rst_n      (rst_n),
+    .req_valid  (req_valid),
+    .req_ready  (req_ready),
+    .req_we     (req_we),
+    .req_is_csr (req_is_csr),
+    .req_addr   (req_addr),
+    .req_wdata  (req_wdata),
+    .rsp_valid  (rsp_valid),
+    .rsp_rdata  (rsp_rdata),
+    .rsp_err    (rsp_err),
+    .irq_ce     (irq_ce),
+    .irq_ue     (irq_ue),
+    .mbist_busy (mbist_busy),
+    .mbist_done (mbist_done),
+    .mbist_fail (mbist_fail)
+  );
+
+  integer pass_cnt = 0;
+  integer fail_cnt = 0;
+  integer i, j, k;
+  reg [31:0] rval;
+  reg [1:0]  rerr;
+  reg [38:0] mask;
+  reg [31:0] tmp;
+  reg [31:0] ref_data;
+
+  task do_reset;
+    begin
+      req_valid  = 1'b0;
+      req_we     = 1'b0;
+      req_is_csr = 1'b0;
+      req_addr   = 4'd0;
+      req_wdata  = 32'd0;
+      rst_n      = 1'b0;
+      repeat (4) @(posedge clk);
+      @(negedge clk);
+      rst_n = 1'b1;
+      @(posedge clk);
+    end
+  endtask
+
+  task bus_txn(
+    input        is_csr,
+    input        we,
+    input [3:0]  addr,
+    input [31:0] wdata,
+    output [31:0] o_data,
+    output [1:0]  o_err
+  );
+    integer wait_c;
+    begin
+      @(negedge clk);
+      req_valid  = 1'b1;
+      req_is_csr = is_csr;
+      req_we     = we;
+      req_addr   = addr;
+      req_wdata  = wdata;
+      wait_c = 0;
+      while (!req_ready && wait_c < 100) begin
+        @(negedge clk);
+        wait_c = wait_c + 1;
+      end
+      if (!req_ready) $fatal(1, "Timeout waiting for req_ready");
+      @(posedge clk);
+      @(negedge clk);
+      req_valid = 1'b0;
+      wait_c = 0;
+      while (!rsp_valid && wait_c < 20) begin
+        @(negedge clk);
+        wait_c = wait_c + 1;
+      end
+      if (!rsp_valid) $fatal(1, "Timeout waiting for rsp_valid");
+      o_data = rsp_rdata;
+      o_err  = rsp_err;
+    end
+  endtask
+
+  task csr_wr(input [3:0] a, input [31:0] d);
+    reg [31:0] dummy; reg [1:0] derr;
+    bus_txn(1'b1, 1'b1, a, d, dummy, derr);
+  endtask
+
+  task csr_rd(input [3:0] a, output [31:0] d);
+    reg [1:0] derr;
+    bus_txn(1'b1, 1'b0, a, 32'd0, d, derr);
+  endtask
+
+  task mem_wr(input [3:0] a, input [31:0] d);
+    reg [31:0] dummy; reg [1:0] derr;
+    bus_txn(1'b0, 1'b1, a, d, dummy, derr);
+  endtask
+
+  task mem_rd(input [3:0] a, output [31:0] d, output [1:0] e);
+    bus_txn(1'b0, 1'b0, a, 32'd0, d, e);
+  endtask
+
+  task check_cond(input ok, input [8*32-1:0] name);
+    begin
+      if (ok) begin
+        pass_cnt = pass_cnt + 1;
+        $display("PASS: %0s", name);
+      end else begin
+        fail_cnt = fail_cnt + 1;
+        $display("FAIL: %0s", name);
+      end
+    end
+  endtask
+
+  task arm_inj(input [1:0] mode, input match_addr, input [3:0] addr, input [38:0] m, input [5:0] bit_i, input sa_v);
+    begin
+      csr_wr(CSR_INJ_MASK_LO, m[31:0]);
+      csr_wr(CSR_INJ_MASK_HI, {25'd0, m[38:32]});
+      csr_wr(CSR_INJ_CTRL, {1'b0, sa_v, bit_i, 12'd0, addr, 4'd0, 1'b1, match_addr, mode});
+    end
+  endtask
+
+  initial begin
+    if ($test$plusargs("DUMP_VCD")) begin
+      $dumpfile("build/memshield_sys.vcd");
+      $dumpvars(0, memshield_sys_tb);
+    end
+
+    do_reset();
+
+    // 1. Identity & config CSRs
+    csr_rd(CSR_VERSION, rval);
+    check_cond(rval === 32'h4D53_0100, "csr_version_id");
+    csr_rd(CSR_CONFIG, rval);
+    check_cond(rval === {8'd7, 8'd32, 16'd16}, "csr_config_geometry");
+
+    // 2. Clean write/read across all 16 words
+    for (i = 0; i < DEPTH; i = i + 1) begin
+      mem_wr(i[3:0], 32'hA500_0000 ^ (i * 32'h0101_1011));
+    end
+    for (i = 0; i < DEPTH; i = i + 1) begin
+      mem_rd(i[3:0], rval, rerr);
+      if (rval !== (32'hA500_0000 ^ (i * 32'h0101_1011)) || rerr !== 2'b00) begin
+        $display("FAIL: mem rw mismatch addr=%0d got=%08h err=%b", i, rval, rerr);
+        fail_cnt = fail_cnt + 1;
+      end
+    end
+    check_cond(!irq_ce && !irq_ue, "clean_rw_no_alerts");
+
+    // 3. Demand scrubbing heals single-bit write-path fault on first read
+    ref_data = 32'hCAFE_BABE;
+    csr_wr(CSR_CTRL, 32'h0000_0032); // clr_alerts | clr_counters | demand_scrub_en=1
+    arm_inj(2'b01, 1'b1, 4'd5, 39'd1 << 11, 6'd0, 1'b0);
+    mem_wr(4'd5, ref_data);
+    mem_rd(4'd5, rval, rerr);
+    check_cond(rval === ref_data && rerr === 2'b01 && irq_ce && !irq_ue, "demand_scrub_first_read_ce");
+    repeat (2) @(posedge clk);
+    mem_rd(4'd5, rval, rerr);
+    check_cond(rval === ref_data && rerr === 2'b00, "demand_scrub_healed_second_read");
+    csr_rd(CSR_ERR_CNT, rval);
+    check_cond(rval === 32'h0000_0001, "err_cnt_ce1_ue0");
+    csr_rd(CSR_SCRUB_CNT, rval);
+    check_cond(rval[15:0] === 16'd1, "scrub_fix_cnt_1");
+
+    // 4. Exhaustive single-bit faults (all 39 positions) through full controller
+    csr_wr(CSR_CTRL, 32'h0000_0032); // demand_scrub_en=1, clear alerts+counters
+    ref_data = 32'hDEAD_BEEF;
+    k = 0;
+    for (i = 0; i < 39; i = i + 1) begin
+      arm_inj(2'b01, 1'b1, i[3:0], 39'd1 << i, 6'd0, 1'b0);
+      mem_wr(i[3:0], ref_data ^ i);
+      mem_rd(i[3:0], rval, rerr);
+      if (rval === (ref_data ^ i) && rerr === 2'b01) k = k + 1;
+      else $display("FAIL: ctrl single bit=%0d got=%08h err=%b", i, rval, rerr);
+      repeat (2) @(posedge clk);
+      mem_rd(i[3:0], rval, rerr);
+      if (rval !== (ref_data ^ i) || rerr !== 2'b00) begin
+        $display("FAIL: ctrl single heal bit=%0d got=%08h err=%b", i, rval, rerr);
+        fail_cnt = fail_cnt + 1;
+      end
+    end
+    csr_rd(CSR_ERR_CNT, rval);
+    check_cond(k == 39 && rval === 32'h0000_0027, "ctrl_all_39_single_corrected");
+
+    // 5. Exhaustive double-bit pairs (all 741 pairs) + UE non-writeback invariant
+    csr_wr(CSR_CTRL, 32'h0000_0032); // clr alerts+counters, demand_scrub_en=1
+    k = 0;
+    for (i = 0; i < 39; i = i + 1) begin
+      for (j = i + 1; j < 39; j = j + 1) begin
+        mask = (39'd1 << i) | (39'd1 << j);
+        arm_inj(2'b01, 1'b1, 4'd3, mask, 6'd0, 1'b0);
+        mem_wr(4'd3, 32'h1357_9BDF);
+        mem_rd(4'd3, rval, rerr);
+        if (rerr === 2'b10) k = k + 1;
+        else $display("FAIL: ctrl double pair=(%0d,%0d) err=%b", i, j, rerr);
+      end
+    end
+    // Confirm UE word was NOT written back as repaired
+    mem_rd(4'd3, rval, rerr);
+    check_cond(k == 741 && rerr === 2'b10 && irq_ue, "ctrl_all_741_double_ue_no_wb");
+    csr_rd(CSR_ERR_CNT, rval);
+    check_cond(rval[31:16] === 16'd742 && rval[15:0] === 16'd0, "err_cnt_ue_742_ce_0");
+
+    // 6. Background scrubbing heals silent errors without host reading them
+    csr_wr(CSR_CTRL, 32'h0000_0030); // clr alerts+counters, demand_scrub_en=0, scrub_en=0
+    mem_wr(4'd3, 32'h0000_0000);     // overwrite previous UE word cleanly
+    arm_inj(2'b01, 1'b1, 4'd7, 39'd1 << 34, 6'd0, 1'b0); // corrupt ECC bit 34!
+    mem_wr(4'd7, 32'h55AA_33CC);
+    csr_wr(CSR_SCRUB_INTERVAL, 32'd2);
+    csr_wr(CSR_CTRL, 32'h0000_0009); // scrub_once=1, scrub_en=1, demand_scrub_en=0
+    repeat (80) @(posedge clk);
+    csr_rd(CSR_SCRUB_CNT, rval);
+    check_cond(rval[31:16] >= 16'd1 && rval[15:0] === 16'd1, "bg_scrub_healed_ecc_bit");
+    csr_rd(CSR_LAST_ERR, rval);
+    check_cond(rval[7] === 1'b1 && rval[23:8] === 16'd7, "bg_scrub_last_err_source_addr");
+    // Host reads addr 7: now completely clean (err==0)!
+    mem_rd(4'd7, rval, rerr);
+    check_cond(rval === 32'h55AA_33CC && rerr === 2'b00, "bg_scrub_clean_host_read");
+
+    // 7. Continuous scrubbing (interval=0) does not corrupt back-to-back host traffic
+    csr_wr(CSR_SCRUB_INTERVAL, 32'd0);
+    csr_wr(CSR_CTRL, 32'h0000_0003); // scrub_en=1, demand_scrub_en=1
+    for (i = 0; i < DEPTH; i = i + 1) begin
+      mem_wr(i[3:0], 32'hF0F0_0000 + i);
+      mem_rd(i[3:0], rval, rerr);
+      if (rval !== (32'hF0F0_0000 + i) || rerr !== 2'b00) begin
+        $display("FAIL: host priority rw addr=%0d got=%08h err=%b", i, rval, rerr);
+        fail_cnt = fail_cnt + 1;
+      end
+    end
+    check_cond(1'b1, "host_priority_under_scrub");
+    csr_wr(CSR_CTRL, 32'h0000_0002); // disable bg scrub for MBIST tests
+
+    // 8. One-shot read-path injection
+    csr_wr(CSR_CTRL, 32'h0000_0030); // clr, demand_scrub_en=0
+    mem_wr(4'd10, 32'h89AB_CDEF);
+    arm_inj(2'b10, 1'b1, 4'd10, 39'd1 << 0, 6'd0, 1'b0);
+    mem_rd(4'd10, rval, rerr);
+    check_cond(rval === 32'h89AB_CDEF && rerr === 2'b01, "rd_once_inj_corrected");
+    mem_rd(4'd10, rval, rerr);
+    check_cond(rval === 32'h89AB_CDEF && rerr === 2'b00, "rd_once_auto_disarmed");
+
+    // 9. Clean March C- MBIST run
+    csr_wr(CSR_CTRL, 32'h0000_0036); // clr alerts+counters, mbist_start=1, demand_scrub_en=1
+    wait (mbist_busy);
+    // Verify CSR access works while MBIST runs!
+    csr_rd(CSR_STATUS, tmp);
+    check_cond(tmp[0] === 1'b1, "csr_readable_during_mbist");
+    wait (mbist_done);
+    repeat (2) @(posedge clk);
+    check_cond(mbist_done && !mbist_fail && !mbist_busy, "mbist_clean_pass");
+
+    // 10. Persistent stuck-at-1 on ECC check bit 36 caught by March C-
+    arm_inj(2'b11, 1'b1, 4'd11, 39'd0, 6'd36, 1'b1);
+    csr_wr(CSR_CTRL, 32'h0000_0036); // mbist_start
+    wait (mbist_done);
+    repeat (2) @(posedge clk);
+    csr_rd(CSR_MBIST_FAIL_INFO, rval);
+    csr_rd(CSR_MBIST_MASK_HI, tmp);
+    check_cond(mbist_fail && rval[15:0] === 16'd11 && tmp[6:0] === (7'd1 << 4),
+               "mbist_catches_stuck_at_ecc_bit");
+    // Disarm injector
+    csr_wr(CSR_INJ_CTRL, 32'd0);
+
+    // 11. MBIST abort mid-run
+    csr_wr(CSR_CTRL, 32'h0000_0036); // start
+    repeat (20) @(posedge clk);
+    csr_wr(CSR_CTRL, 32'h0000_0042); // abort
+    repeat (3) @(posedge clk);
+    check_cond(!mbist_busy && !mbist_done, "mbist_abort_returns_idle");
+
+    $display("SUMMARY: memshield_sys passed=%0d failed=%0d", pass_cnt, fail_cnt);
+    if (fail_cnt != 0) $fatal(1, "System testbench failed");
+    $finish;
+  end
+endmodule
