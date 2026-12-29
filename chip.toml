@@ -67,3 +67,13 @@ rtl_tests = [
 [build]
 root = "builds"
 timeout_seconds = 3600.0
+
+[librelane]
+# Cap CTS root fanout below sg13g2_stdcell default_max_fanout (8).
+# Without these, TritonCTS collapsed 16 clkbuf_4 branches onto clkbuf_0_clk,
+# causing the single max_fanout violation on an otherwise clean 8,340-net route.
+CTS_BALANCE_LEVELS = true
+CTS_SINK_CLUSTERING_SIZE = 8
+CTS_SINK_CLUSTERING_MAX_DIAMETER = 80
+CTS_MAX_CAP = 0.15
+CTS_CLK_MAX_WIRE_LENGTH = 400

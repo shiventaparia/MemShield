@@ -60,7 +60,7 @@ jobs:
         run: |
           mkdir -p chipflow_artifacts
           cp -f build_chipflow.json chipflow_report.html chipflow_artifacts/ 2>/dev/null || true
-          find builds -maxdepth 4 -type f \( -name "result.json" -o -name "metrics.json" -o -name "*.rpt" -o -name "*.sdc" -o -name "*.log" -o -name "summary*" \) -exec cp --parents {} chipflow_artifacts/ \; 2>/dev/null || true
+          find builds -maxdepth 6 -type f \( -name "result.json" -o -name "metrics.json" -o -name "limits.rpt" -o -name "checks.rpt" -o -name "cts.rpt" -o -name "summary.txt" -o -name "*.sdc" -o -name "librelane.stdout.log" \) -exec cp --parents {} chipflow_artifacts/ \; 2>/dev/null || true
           find builds -path "*/final/*" -type f \( -name "*.gds" -o -name "*.def" -o -name "*.lef" -o -name "*.spef" -o -name "*.sdf" -o -name "*.nl.v" -o -name "*.pnl.v" -o -name "*.sdc" -o -name "*.json" \) -exec cp --parents {} chipflow_artifacts/ \; 2>/dev/null || true
           if [ -f build_chipflow.json ]; then
             python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY" || true
