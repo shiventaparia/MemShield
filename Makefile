@@ -9,10 +9,13 @@ RTL_CORE := \
 	rtl/memshield_ctrl.sv
 
 RTL_TOP := $(RTL_CORE) rtl/memshield_sram_ff.sv rtl/memshield_top.sv
+RTL_BRAM := $(RTL_CORE) rtl/memshield_sram_bram.sv
+RTL_AXIL := $(RTL_BRAM) rtl/memshield_sram_ff.sv rtl/memshield_axil.sv
+RTL_PYNQ := $(RTL_BRAM) fpga/memshield_pynq_core.sv
 
 SMT_SOLVER ?= z3
 
-.PHONY: all test ref secded mbist sys chipflow-rtl formal lint synth cocotb vcd clean
+.PHONY: all test ref secded mbist sys axil pynq chipflow-rtl formal lint lint-fpga mutate synth cocotb vcd clean
 
 all: ref secded mbist sys chipflow-rtl formal lint synth
 
@@ -45,6 +48,18 @@ chipflow-rtl: build
 	iverilog -g2012 -o build/memshield_chipflow.vvp $(RTL_TOP) tb/memshield_chipflow_tb.sv
 	vvp build/memshield_chipflow.vvp
 
+axil: build
+	iverilog -g2012 -o build/memshield_axil.vvp $(RTL_AXIL) tb/memshield_axil_tb.sv
+	vvp build/memshield_axil.vvp
+
+pynq: build
+	iverilog -g2012 -o build/memshield_pynq.vvp $(RTL_PYNQ) tb/memshield_pynq_tb.sv
+	vvp build/memshield_pynq.vvp
+	python3 pynq/memshield_pynq.py --selftest
+
+mutate:
+	python3 scripts/mutate.py
+
 formal: build
 	@echo "[formal 1/3] secded_proof (Yosys SAT, all 2^32 words x 39 single + 741 double)"
 	timeout 120 yosys -s formal/secded_proof.ys > build/secded_proof.log
@@ -58,6 +73,8 @@ formal: build
 
 lint:
 	verilator --lint-only -Wall --top-module memshield_top $(RTL_TOP)
+	verilator --lint-only -Wall --top-module memshield_axil $(RTL_AXIL)
+	verilator --lint-only -Wall --top-module memshield_pynq_core $(RTL_PYNQ)
 
 synth: build
 	yosys -q -s scripts/synth_generic.ys
@@ -66,7 +83,7 @@ synth: build
 cocotb:
 	$(MAKE) -C tb/cocotb
 
-test: ref secded mbist sys chipflow-rtl
+test: ref secded mbist sys axil pynq chipflow-rtl
 
 clean:
 	rm -rf build tb/cocotb/sim_build tb/cocotb/results.xml

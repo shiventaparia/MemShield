@@ -39,8 +39,11 @@ jobs:
       - name: Golden Python SECDED(39,32) reference
         run: make ref
 
-      - name: Exhaustive SECDED, March C- fault matrix, system & chipflow RTL benches
-        run: make secded mbist sys chipflow-rtl
+      - name: Exhaustive SECDED, March C- fault matrix, system, AXI4-Lite, PYNQ-Z2 & chipflow RTL benches
+        run: make secded mbist sys axil pynq chipflow-rtl
+
+      - name: Mutation suite (kills 6/6 injected RTL bugs)
+        run: make mutate
 
       - name: Cocotb full-controller verification suite
         run: make cocotb
