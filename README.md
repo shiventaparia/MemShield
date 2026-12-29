@@ -4,27 +4,46 @@
 
 ![MemShield architecture block diagram](docs/assets/architecture.svg)
 
-## Key Capabilities
+## Architecture & Original Additions
 
 | Block | Source | Role |
 | --- | --- | --- |
-| `prim_secded_39_32_enc` / `dec` | [OpenTitan](https://github.com/lowRISC/opentitan/tree/master/hw/ip/prim/rtl) (Apache-2.0, verbatim) | Odd-weight-column Hsiao (39,32) SECDED encoder & decoder (single shared pair) |
+| `prim_secded_39_32_enc` / `dec` | [OpenTitan](https://github.com/lowRISC/opentitan/tree/master/hw/ip/prim/rtl) (Apache-2.0, verbatim) | Odd-weight-column Hsiao (39,32) SECDED encoder & decoder (single shared pair: `82` + `236` generic cells) |
 | `memshield_ctrl` | Original | 6-state host-priority arbiter, pipelined 1-cycle CE repair (`wb_data_q`), strict UE non-writeback, 16×32-bit CSRs, saturating telemetry counters |
 | `memshield_scrubber` | Original | Autonomous periodic & one-shot background scrubber sweeping all words without starving the host |
-| `memshield_mbist` | Original | Canonical 6-element 10N **March C−** engine testing raw 39-bit codewords (data + ECC parity bitcells) with 4 selectable data backgrounds |
+| `memshield_mbist` | Original | Canonical 6-element 10N **March C−** engine testing raw 39-bit codewords (data + ECC parity bitcells) with 4 selectable data backgrounds (`00`/`2A`/`33`/`0F`) |
 | Fault injector | Original (inside `memshield_ctrl`) | One-shot write-path XOR (SEU/MBU), one-shot read-path XOR (disturb), persistent single-cell stuck-at (live BIST self-test) |
 | `memshield_sram_ff` | Original | Synthesizable single-port 1-cycle sync-read FF array (`16 × 39` default for macro synthesis) |
 
-## Verification Results
+See [docs/architecture.md](docs/architecture.md) for the FSM table, complete 16-register CSR map, and word-oriented March C− data-background analysis.
 
-*(Updated automatically after CI and `chipflow` RTL-to-GDS complete — see [architecture](docs/architecture.md) for CSR map and design invariants.)*
+## Verification Summary
 
-- **Golden Python SECDED(39,32) reference**: 12/12 clean, 468/468 single-bit (39 positions), 8,892/8,892 double-bit (741 pairs), exact 3-bit characterization (9,136/9,139 miscorrected, 3 check-only preserve data, 0 silent).
-- **Exhaustive Icarus RTL simulation (`secded_exhaustive_tb`)**: 70/70 clean, 2,730/2,730 single-bit, 51,870/51,870 double-bit, 0 failures.
-- **Full-controller system testbench (`memshield_sys_tb`)**: 20/20 passed — including all 39 single-bit + all 741 double-bit faults through the full controller, demand scrubbing, background scrubbing on ECC check bits, UE non-writeback invariant, host priority under continuous scrubbing, and stuck-at-1 on ECC bit 36 caught by March C−.
-- **March C− fault-detection matrix (`mbist_faults_tb`)**: 19/19 passed — SAF0/SAF1 (data + ECC bits), TF↑/TF↓, inter-word CFin/CFid (both `agg < vic` and `agg > vic`, rise & fall), address aliasing, plus explicit verification of word-oriented intra-word CFid masking on solid `bg=00` and detection on complementary `bg=01`/`10`.
-- **chipflow RTL testbench (`memshield_chipflow_tb`)**: 8/8 passed (half-cycle sampling for SDF post-route simulation).
-- **Verilator lint (`-Wall`)**: 0 warnings, 0 errors.
+CI workflow [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs on every push (91 s, green on [`c198b77`](https://github.com/shiventaparia/MemShield/actions/runs/52559496094)):
+
+| Suite | Result | What It Proves |
+| --- | --- | --- |
+| Python golden reference (`scripts/secded_ref.py`) | **PASS** | `12/12` clean, `468/468` single-bit (`39` positions), `8,892/8,892` double-bit (`741` pairs); exact 3-bit stats (`9,136/9,139` miscorr., `3` check-only preserve data, `0` silent) |
+| Exhaustive Icarus RTL (`secded_exhaustive_tb`) | **PASS** | `70/70` clean, `2,730/2,730` single-bit, `51,870/51,870` double-bit, `0` failures |
+| Full-controller system (`memshield_sys_tb`) | **PASS (20/20)** | All `39` single-bit + all `741` double-bit faults through `memshield_top`, demand & background scrub on ECC check bits, UE non-writeback, host priority under continuous scrub, stuck-at-1 caught by March C−, MBIST abort |
+| March C− fault matrix (`mbist_faults_tb`) | **PASS (19/19)** | SAF0/SAF1 (data + ECC), TF↑/TF↓, inter-word CFin/CFid (both directions, rise & fall), AF aliasing, plus intra-word CFid solid-bg masking (`bg=00`) and complementary-bg detection (`bg=01`/`10`) |
+| `chipflow` RTL / SDF bench (`memshield_chipflow_tb`) | **PASS (8/8)** | Passes on RTL and all 4 routed gate-level runs (`nodelay`, `sdf-min`, `sdf-typ`, `sdf-max`) |
+| Cocotb v1.9.2 (`tb/cocotb/test_memshield.py`) | **PASS (4/4)** | Randomized scoreboard under active scrubbing, exhaustive 39 single-bit + heal, exhaustive 741 double-bit + UE non-writeback, background scrub + March C− |
+| Formal SECDED proof (`formal/secded_proof.ys`) | **PASS (4/4)** | Unbounded Yosys SAT proof (0.72 s) over **all $2^{32}$ data words** via GF(2) linearity: zero-error, full linearity, all 39 SEC, all 741 DED |
+| Formal BMC (`mbist_formal`, `ctrl_formal`) | **PASS** | `yosys-smtbmc` + `z3`/`yices2`: MBIST depth 25 (2 s), controller depth 20 (13 s) — legal FSM, mutual exclusion, UE non-writeback, counter saturation |
+| Verilator lint (`-Wall`) | **PASS** | `0` warnings, `0` errors |
+
+## IHP SG13G2 ASIC Results (`chipflow` / LibreLane)
+
+Measured from GitHub Actions run [`52559496215`](https://github.com/shiventaparia/MemShield/actions/runs/52559496215) (`chipflow 0.2.0.dev4`, LibreLane `v3.0.19`, `ihp-sg13g2 @ c4b8b4e5e7a0`, `20.0 ns / 50 MHz` constraint, `signoff_ready: false`). Full tables, SDF probe results, and root-cause analysis are in [docs/asic-results.md](docs/asic-results.md).
+
+| Die Area | Core Area | Logic/FF Cells | Power (`typ 50 MHz`) | Setup Slack (`fast / typ / slow`) | Achieved `Fmax` (`slow`) | DRC / LVS | Checks |
+| ---: | ---: | ---: | ---: | :---: | ---: | :---: | :---: |
+| **`244,092 µm²`** (`484.8 × 503.5 µm`) | `223,398 µm²` | `8,333` (`1,027` FFs, `58.2%` util) | **`5.227 mW`** | `+11.43 / +11.26 / +8.42 ns` | **`86.38 MHz`** (`114.43 MHz` typ) | **0 DRC / LVS match** | **`23 / 24` PASS**\* |
+
+\* Sole failure: `timing_limits` reports `1` max-fanout violation across all `8,347` routed nets — `clkbuf_0_clk/X` (`Limit = 8`, `Fanout = 16`), caused by OpenROAD `26Q4`'s `LevelBuffering` using Liberty `max_capacitance` (`4.8 pF`) instead of `sg13g2_stdcell`'s `default_max_fanout = 8`. All slew, cap, setup, hold, DRC, LVS, antenna, XOR, SPEF, and SDF-annotated routed simulations pass (`0 / 496 / 740 / 1,163 ps` probe). See [docs/asic-results.md](docs/asic-results.md#open-item-root-cause-of-single-timing_limits-violation).
+
+![Routed IHP SG13G2 GDSII layout of MemShield](docs/assets/memshield_gds.png)
 
 ## SECDED(39,32) Matrix & Simulation Waveforms
 
@@ -40,22 +59,23 @@
 # RTL simulations, reference model, lint, and generic Yosys synthesis
 make ref secded mbist sys chipflow-rtl lint synth
 
-# Generate VCD traces and render architecture / waveform SVGs
+# Generate VCD traces and render architecture / matrix / waveform SVGs
 make vcd
 python3 scripts/render_docs.py
 
-# Formal proofs (Yosys + yosys-smtbmc + Z3)
+# Formal proofs (Yosys SAT + yosys-smtbmc with z3 or yices)
 make formal
 
-# Cocotb full-controller verification suite (requires cocotb 1.8+/1.9.x)
+# Cocotb full-controller verification suite (cocotb 1.8 / 1.9.x)
 make cocotb
+
+# ASIC RTL-to-GDS (with chipflow / LibreLane IHP SG13G2 toolchain)
+chipflow build chip.toml --json > build_chipflow.json
+chipflow report . --format html --out chipflow_report.html
 ```
-
-## ASIC RTL-to-GDS Flow (`chipflow` / IHP SG13G2)
-
-[`chip.toml`](chip.toml) targets `librelane` on open `ihp-sg13g2` (`sg13g2_stdcell`) using [NoSlack Labs `chipflow`](https://github.com/noslacklabs/tapeout-automation) — executed automatically via [`.github/workflows/asic-chipflow.yml`](.github/workflows/asic-chipflow.yml) with DRC (KLayout + Magic), LVS (Netgen), OpenRCX parasitics, 3-corner OpenSTA timing, SDF generation, and post-route SDF-annotated Icarus simulation.
 
 ## Attribution & License
 
 Licensed under the Apache License, Version 2.0 ([LICENSE](LICENSE), [NOTICE](NOTICE)).
 OpenTitan `prim_secded_39_32_enc.sv` and `prim_secded_39_32_dec.sv` are redistributed verbatim under Apache-2.0 from [lowRISC/opentitan](https://github.com/lowRISC/opentitan).
+The RTL-to-GDS workflow uses [NoSlack Labs `chipflow`](https://github.com/noslacklabs/tapeout-automation) (Apache-2.0).
