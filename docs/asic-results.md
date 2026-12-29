@@ -1,12 +1,29 @@
 # MemShield — IHP SG13G2 RTL-to-GDS Results (`chipflow` / LibreLane)
 
-Measured from GitHub Actions run [`52559496215`](https://github.com/shiventaparia/MemShield/actions/runs/52559496215) (commit `c198b77`, `chipflow 0.2.0.dev4`, build `run-20261229T160634.652764Z-c00653679219`), targeting open **IHP SG13G2 (`sg13g2_stdcell`)** via **LibreLane v3.0.19** (`pdk @ c4b8b4e5e7a0`).
+Measured from GitHub Actions runs [`52586739903`](https://github.com/shiventaparia/MemShield/actions/runs/52586739903) (commit `894517c`, build `run-20261229T183437.845552Z-ae007d3c0945`) and prior baseline [`52559496215`](https://github.com/shiventaparia/MemShield/actions/runs/52559496215) (commit `c198b77`), targeting open **IHP SG13G2 (`sg13g2_stdcell`)** via **LibreLane v3.0.19** (`pdk @ c4b8b4e5e7a0`, `chipflow 0.2.0.dev4`).
 
 > **`signoff_ready: false`** — consistent with `chipflow`'s development contract. OpenRCX parasitics use the PDK rules without independent correlation, Icarus ignores SDF `TIMINGCHECK` entries (STA covers setup/hold), and no foundry submission bundle is produced.
 
 ![Routed IHP SG13G2 GDSII layout of MemShield](assets/memshield_gds.png)
 
-## Physical Area, Power & Routing
+## Revision Comparison (`c198b77` vs `894517c`, IHP SG13G2 @ `20.0 ns / 50 MHz`)
+
+| Metric | `c198b77` (`52559496215`) | **`894517c` (`52586739903`, current `HEAD`)** | Delta |
+| --- | ---: | ---: | ---: |
+| Die area | `244,092 µm²` | **`251,791 µm²`** | `+3.15%` |
+| Core area | `223,398 µm²` | **`230,890 µm²`** | `+3.35%` |
+| Logic / FF / buffer cells (`util%`) | `8,333` (`58.234%`) | **`8,534`** (`58.279%`) | `+201` (`+41` pre-reg FFs) |
+| Total wirelength | `325,172 µm` | **`332,979 µm`** | `+2.40%` |
+| Power (`typ 1.20 V, 25 °C @ 50 MHz`) | `5.227 mW` | **`5.491 mW`** | `+5.05%` |
+| `fast_1p32V_m40C` setup / hold (`Fmax`) | `+11.425 / +0.114 ns` (`116.62 MHz`) | **`+11.432 / +0.108 ns`** (`116.71 MHz`) | `+0.09 MHz` |
+| `typ_1p20V_25C` setup / hold (`Fmax`) | `+11.261 / +0.292 ns` (`114.43 MHz`) | **`+9.703 / +0.288 ns`** (`97.11 MHz`) | `-17.32 MHz` |
+| `slow_1p08V_125C` setup / hold (`Fmax`) | `+8.423 / +0.417 ns` (`86.38 MHz`) | **`+6.061 / +0.414 ns`** (`71.74 MHz`) | `-14.64 MHz` |
+| `CTS_MAX_CAP` | `0.15 pF` | `0.06 pF` | both hit `clkbuf_0_clk/X` (`16 > 8`) |
+| Required checks | `23 / 24` PASS | **`23 / 24` PASS** | unchanged (`signoff_ready: false`) |
+
+*Tradeoff note:* Pre-registering `sa_bit_mask_q[38:0]`, `sa_addr_hit_q`, and `inj_rd_match_q` improved FPGA routing (`memshield_pynq_z2` `+0.826 → +1.054 ns` / `111.8 MHz`, `memshield_axil` `-33` LUTs, `memshield_bd_wrapper` `-34` LUTs / `10 → 8` logic levels) while modestly increasing ASIC area (`+3.15%`) and `slow`-corner delay (still `+6.06 ns` slack at `50 MHz`).
+
+## Detailed Baseline Breakdown (`c198b77`, `52559496215`)
 
 | Metric | Value |
 | --- | ---: |

@@ -60,19 +60,19 @@ Complete board pinout, switch/button/RGB LED demo guide, Python MMIO driver ([`p
 | --- | ---: | ---: | ---: | ---: | :---: | ---: | ---: | --- |
 | `memshield_pynq_z2` (PL-only demo + PLL) | **`722`** (`1.36%`) | `458` (`0.43%`) | `1.5` | `0` | **`+1.054`** / `+0.122 ns` | **`~111.8 MHz`** | `0.231 W` | Bitstream built (`0` errors) |
 | `memshield_axil` (OOC AXI4-Lite IP) | **`897`** (`1.69%`) | `532` (`0.50%`) | `1.5` | `0` | `+0.108` / `+0.143 ns` | **`101.09 MHz`** | `0.121 W` | Routed (`0` errors) |
-| `memshield_bd_wrapper` (PS7 + AXI overlay)\* | **`1,335`** (`2.51%`) | `993` (`0.93%`) | `1.5` | `0` | `+0.249` / `+0.041 ns` | `~102.6 MHz` | `1.682 W` | `.bit` + `.hwh` built (`0` errors) |
+| `memshield_bd_wrapper` (PS7 + AXI overlay) | **`1,301`** (`2.45%`) | `1,035` (`0.97%`) | `1.5` | `0` | **`+0.250`** / `+0.057 ns` | `~102.6 MHz` | `1.682 W` | `.bit` + `.hwh` built (`0` errors) |
 
-\* Pre-patch baseline; rebuilt via `scripts/build_pynq_axi_overlay.tcl`. See [docs/pynq-z2.md](docs/pynq-z2.md) for critical-path details.
+See [docs/pynq-z2.md](docs/pynq-z2.md) for critical-path details and SHA-256 hashes of both current-`HEAD` bitstreams.
 
 ## IHP SG13G2 ASIC Results (`chipflow` / LibreLane)
 
-Measured from GitHub Actions run [`52559496215`](https://github.com/shiventaparia/MemShield/actions/runs/52559496215) (`chipflow 0.2.0.dev4`, LibreLane `v3.0.19`, `ihp-sg13g2 @ c4b8b4e5e7a0`, `20.0 ns / 50 MHz` constraint, `signoff_ready: false`). Full tables, SDF probe results, and root-cause analysis are in [docs/asic-results.md](docs/asic-results.md).
+Measured from GitHub Actions run [`52586739903`](https://github.com/shiventaparia/MemShield/actions/runs/52586739903) (`894517c`, current `HEAD`; prior `c198b77` baseline [`52559496215`](https://github.com/shiventaparia/MemShield/actions/runs/52559496215) comparison in [docs/asic-results.md](docs/asic-results.md)), `20.0 ns / 50 MHz` constraint, `signoff_ready: false`:
 
 | Die Area | Core Area | Logic/FF Cells | Power (`typ 50 MHz`) | Setup Slack (`fast / typ / slow`) | Achieved `Fmax` (`slow`) | DRC / LVS | Checks |
 | ---: | ---: | ---: | ---: | :---: | ---: | :---: | :---: |
-| **`244,092 µm²`** (`484.8 × 503.5 µm`) | `223,398 µm²` | `8,333` (`1,027` FFs, `58.2%` util) | **`5.227 mW`** | `+11.43 / +11.26 / +8.42 ns` | **`86.38 MHz`** (`114.43 MHz` typ) | **0 DRC / LVS match** | **`23 / 24` PASS**\* |
+| **`251,791 µm²`** (`244k` @ `c198b77`) | `230,890 µm²` | `8,534` (`58.3%` util) | **`5.491 mW`** | `+11.43 / +9.70 / +6.06 ns` | **`71.74 MHz`** (`86.38 MHz` @ `c198b77`) | **0 DRC / LVS match** | **`23 / 24` PASS**\* |
 
-\* Sole failure: `timing_limits` reports `1` max-fanout violation across all `8,347` routed nets — `clkbuf_0_clk/X` (`Limit = 8`, `Fanout = 16`), caused by OpenROAD `26Q4`'s `LevelBuffering` using Liberty `max_capacitance` (`4.8 pF`) instead of `sg13g2_stdcell`'s `default_max_fanout = 8`. All slew, cap, setup, hold, DRC, LVS, antenna, XOR, SPEF, and SDF-annotated routed simulations pass (`0 / 496 / 740 / 1,163 ps` probe). See [docs/asic-results.md](docs/asic-results.md#open-item-root-cause-of-single-timing_limits-violation).
+\* Sole failure: `timing_limits` reports `1` max-fanout violation across all routed nets — `clkbuf_0_clk/X` (`Limit = 8`, `Fanout = 16`), unchanged under both `CTS_MAX_CAP = 0.15 pF` and `0.06 pF` because OpenROAD `26Q4`'s `ClockDelayModel::maxLoad` evaluates Liberty `max_capacitance` (`4.8 pF`) instead of `sg13g2_stdcell`'s `default_max_fanout = 8`. All slew, cap, setup, hold, DRC, LVS, antenna, XOR, SPEF, and SDF-annotated routed simulations pass. See [docs/asic-results.md](docs/asic-results.md#open-item-root-cause-of-single-timing_limits-violation).
 
 ![Routed IHP SG13G2 GDSII layout of MemShield](docs/assets/memshield_gds.png)
 

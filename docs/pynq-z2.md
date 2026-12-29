@@ -62,14 +62,16 @@ All results below are post-route on `xc7z020clg400-1` (`0` routing errors, `0` D
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | `memshield_pynq_z2` (PL-only demo + PLL + `memshield_pynq_z2.bit`) | **`722`** (`1.36%`) | **`458`** (`0.43%`) | **`1.5`** (`1×RAMB36E1 + 1×RAMB18E1`) | `0` | **`+1.054 ns`** | `+0.122 ns` | `~111.8 MHz`\* | `0.231 W` / `0.123 W` |
 | `memshield_axil` (OOC AXI4-Lite IP, 2 ns I/O budgets) | **`897`** (`1.69%`) | **`532`** (`0.50%`) | **`1.5`** (`1×RAMB36E1 + 1×RAMB18E1`) | `0` | **`+0.108 ns`** | `+0.143 ns` | **`101.09 MHz`** | `0.121 W` / `0.018 W` |
-| `memshield_bd_wrapper` (PS7 + AXI Interconnect + `memshield.bit`/`.hwh`)† | **`1,335`** (`2.51%`) | **`993`** (`0.93%`) | **`1.5`** (`1×RAMB36E1 + 1×RAMB18E1`) | `0` | **`+0.249 ns`** | `+0.041 ns` | `~102.6 MHz`\* | `1.682 W` / `1.546 W` (`1.526 W` PS7) |
+| `memshield_bd_wrapper` (PS7 + AXI Interconnect + `memshield.bit`/`.hwh`) | **`1,301`** (`2.45%`) | **`1,035`** (`0.97%`) | **`1.5`** (`1×RAMB36E1 + 1×RAMB18E1`) | `0` | **`+0.250 ns`** | `+0.057 ns` | `~102.6 MHz`\* | `1.682 W` / `1.546 W` (`1.526 W` PS7) |
 
-\* Estimated from `1000 / (10.000 - WNS)` on the routed netlist; `memshield_axil` `Fmax` is measured via a 12-step post-route binary search (`build_pynq_impl.tcl`). † Measured prior to the pre-registered fault-match + back-to-back `mbist_start` patch in `memshield_ctrl.sv`; rebuild pending via `build_pynq_axi_overlay.tcl`.
+\* Estimated from `1000 / (10.000 - WNS)` on the routed netlist; `memshield_axil` `Fmax` is measured via a 12-step post-route binary search (`build_pynq_impl.tcl`).
 
 ### Bitstreams & Critical Paths
 
 - **Generated PL-only bitstream (current `HEAD`):** `build/pynq_z2_pl/memshield_pynq_z2.bit` (`4,045,677` bytes, SHA-256 `AC09F74525F2A8B5C303F3E0A5F9FE9F1858D27946C734EFD303068B12F8F603`, gitignored; reproduce with `scripts/build_pynq_pl.tcl`).
+- **Generated PS7 + AXI4-Lite overlay (current `HEAD`):** `build/pynq_z2_axi/memshield.bit` (`4,045,680` bytes, SHA-256 `E8C6E90B8D60CA58820E35AD297D919C305C7CB68CB9259A5D4FC2F2941ACD53`) + `build/pynq_z2_axi/memshield.hwh` (`148,595` bytes, SHA-256 `319255B3B961604A974B3D91FFCAA8AF4594700ABD82934E54C94F600E6552A5`), gitignored; reproduce with `scripts/build_pynq_axi_overlay.tcl`.
 - **PL-only critical path:** `u_core/u_sram/mem_reg_0/CLKARDCLK → u_core/u_ctrl/wb_data_q_reg[31]/CE` (`8.571 ns`: `3.074 ns` logic — `2.454 ns` BRAM clock-to-out + `0.620 ns` across `5` LUT levels — + `5.497 ns` route).
 - **AXI4-Lite critical path:** `g_bram.u_sram/mem_reg_0/CLKARDCLK → u_ctrl/wb_data_q_reg[25]/D` (`9.761 ns`: `3.912 ns` logic + `5.849 ns` route, `6` LUT levels — reduced from `10` levels after pre-registering fault-match/mask).
+- **PS7 overlay critical path:** `memshield_0/.../FSM_sequential_state_q_reg[1]/C → u_scrubber/timer_q_reg[10]/CE` (`9.337 ns`: `1.880 ns` logic + `7.457 ns` route, `8` LUT levels, `0` failing endpoints out of `2,712`).
 - **Note on higher `Fmax`:** enabling Block RAM's output register (`DOA_REG=1`) or pipelining the read path before `prim_secded_39_32_dec` would break past the `2.454 ns` unpipelined `RAMB36E1` clock-to-out ceiling at the cost of 1 extra read-latency cycle.
 - **Note on hardware testing:** bring-up checklist and automated JSON report export are in [docs/bringup-jan7.md](bringup-jan7.md); physical on-board testing is scheduled for January 7.
