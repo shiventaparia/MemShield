@@ -212,3 +212,52 @@ async def test_background_scrub_and_march_c_minus(dut):
     assert (info & 0xFFFF) == 4
     mask_lo = await csr_rd(dut, CSR_MBIST_MASK_LO)
     assert mask_lo == (1 << 19)
+
+
+@cocotb.test()
+async def test_rd_disturb_and_all_csrs(dut):
+    cocotb.start_soon(Clock(dut.clk, 10, units="ns").start())
+    await reset_dut(dut)
+    await csr_wr(dut, CSR_CTRL, 0x30)  # demand_scrub_en=0
+
+    await mem_wr(dut, 3, 0xBEEF_CAFE)
+    raw_ecc = await csr_rd(dut, 0xF)
+    assert 0 <= raw_ecc <= 0x7F
+
+    # Read-path one-shot disturb: single bit corrected, second read clean
+    await arm_injector(dut, mode=2, match_addr=1, addr=3, mask=1 << 14)
+    got, err = await mem_rd(dut, 3)
+    assert got == 0xBEEF_CAFE and err == 1
+    got2, err2 = await mem_rd(dut, 3)
+    assert got2 == 0xBEEF_CAFE and err2 == 0
+
+    # Out-of-range stuck-at bit (>=39) must not corrupt reads
+    await arm_injector(dut, mode=3, match_addr=1, addr=3, mask=0, bit_idx=40, sa_val=1)
+    got3, err3 = await mem_rd(dut, 3)
+    assert got3 == 0xBEEF_CAFE and err3 == 0
+
+
+@cocotb.test()
+async def test_all_mbist_backgrounds_and_abort(dut):
+    cocotb.start_soon(Clock(dut.clk, 10, units="ns").start())
+    await reset_dut(dut)
+    await csr_wr(dut, CSR_INJ_CTRL, 0)
+
+    for bg in range(4):
+        await csr_wr(dut, CSR_CTRL, 0x36 | (bg << 7))
+        for _ in range(400):
+            await RisingEdge(dut.clk)
+            if int(dut.mbist_done.value) == 1:
+                break
+        assert int(dut.mbist_done.value) == 1 and int(dut.mbist_fail.value) == 0
+
+    # Live abort mid-run leaves FSM cleanly idle for host access
+    await csr_wr(dut, CSR_CTRL, 0x36)
+    await ClockCycles(dut.clk, 10)
+    assert int(dut.mbist_busy.value) == 1
+    await csr_wr(dut, CSR_CTRL, 0x42)  # mbist_abort
+    await ClockCycles(dut.clk, 2)
+    assert int(dut.mbist_busy.value) == 0
+    await mem_wr(dut, 1, 0x1357_9BDF)
+    got, err = await mem_rd(dut, 1)
+    assert got == 0x1357_9BDF and err == 0

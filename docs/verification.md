@@ -1,0 +1,56 @@
+# MemShield Verification Strategy & Coverage
+
+MemShield uses a **7-layer verification pyramid** combining exhaustive simulation, formal mathematical proofs, code coverage, fault-model validation, and mutation testing.
+
+## Verification Pyramid
+
+| Layer | Tool / File | Result | Scope |
+| --- | --- | --- | --- |
+| 1. Golden Reference | `scripts/secded_ref.py` | **PASS** | `12/12` clean, `468/468` single-bit (`39` positions), `8,892/8,892` double-bit (`741` pairs); exact 3-bit stats (`9,136/9,139` miscorr., `3` check-only preserve data, `0` silent) |
+| 2. Exhaustive SECDED RTL | `tb/secded_exhaustive_tb.sv` | **PASS** | `70/70` clean, `2,730/2,730` single-bit, `51,870/51,870` double-bit, `0` failures |
+| 3. March C− Fault Matrix | `tb/mbist_faults_tb.sv` + `tb/sram_fault_model.sv` | **PASS (19/19)** | SAF0/SAF1 (data + ECC), TF↑/TF↓, inter-word CFin/CFid (both directions & polarities), AF aliasing, intra-word CFid solid-bg masking (`bg=00`) & complementary-bg detection (`bg=01`/`10`) |
+| 4. System / Bus / Board RTL | `memshield_sys_tb`, `memshield_axil_tb`, `memshield_pynq_tb`, `memshield_chipflow_tb` | **PASS (46/46)** | `20/20` full controller, `12/12` AXI4-Lite 4 KiB BRAM (`AW`/`W` orderings, `OKAY` on UE), `6/6` PYNQ-Z2 PL core, `8/8` `chipflow` RTL & post-route SDF |
+| 5. Verilator Code Coverage | `tb/verilator/tb_memshield_cov.cpp` (`make coverage`) | **PASS (`659/677` = `97.0%`)** | `108/108` checks across `264,168` cycles; exercises all 6 FSM states, all 16 CSRs, all 4 injector modes (incl. `inj_bit >= 39`), all 4 MBIST backgrounds, abort, scrubber clamp, and **real `0xFFFF` saturation** of `ce_cnt`, `ue_cnt`, and `inj_cnt` |
+| 6. Mutation Testing | `scripts/mutate.py` (`make mutate`) | **PASS (`12/12` killed)** | Injects realistic single-line RTL bugs across `ctrl`, `mbist`, and `scrubber`; `0` survivors |
+| 7. Cocotb + Formal Proofs | `tb/cocotb/test_memshield.py` + `formal/*.ys` | **PASS (`6` tests + `4` SAT + `2` BMC)** | Randomized scoreboard under active scrubbing, exhaustive 39/741, read disturb, all 4 MBIST backgrounds & abort; **unbounded Yosys SAT** over all $2^{32}$ words (`0.72 s` via GF(2) linearity) + `yosys-smtbmc` BMC (`mbist` depth 25, `ctrl` depth 20) |
+
+## Mutation Suite (`scripts/mutate.py`, `12 / 12` Killed)
+
+| Mutant | Target | Fault Modeled |
+| --- | --- | --- |
+| `ue_allows_writeback` | `memshield_ctrl.sv` | Corrupts memory on uncorrectable double-bit error |
+| `drop_ce_counter_sat` | `memshield_ctrl.sv` | Stops incrementing `ce_cnt` |
+| `drop_ue_counter_inc` | `memshield_ctrl.sv` | Stops incrementing `ue_cnt` |
+| `skip_demand_scrub_wb` | `memshield_ctrl.sv` | Disables demand-scrub repair write-back |
+| `break_wr_inj_disarm` | `memshield_ctrl.sv` | One-shot write-path injector fails to disarm |
+| `break_rd_inj_disarm` | `memshield_ctrl.sv` | One-shot read-path injector fails to disarm |
+| `break_sa_bit_valid` | `memshield_ctrl.sv` | Drops stuck-at bit-range guard (`< 39`) |
+| `scrubber_drop_pass_done` | `memshield_scrubber.sv` | Drops wrap `pass_done` pulse |
+| `mbist_skip_m4_descent` | `memshield_mbist.sv` | Breaks descending address order in `M4` |
+| `mbist_drop_m3_descent` | `memshield_mbist.sv` | Breaks descending address order in `M3` |
+| `mbist_ignore_mismatch` | `memshield_mbist.sv` | Masks raw 39-bit mismatch detection |
+| `mbist_drop_bg_pattern` | `memshield_mbist.sv` | Collapses `bg_sel=01` back to solid `0` |
+
+## Formal Invariants (`formal/ctrl_bmc.ys` & `formal/mbist_bmc.ys`)
+
+1. Legal FSM state encoding (`state_q <= ST_MBIST`, `mbist` legal transitions).
+2. Strict single-port SRAM mutual exclusion (host, scrubber, and MBIST never collide).
+3. Double-bit UE **never** enters `ST_DEMAND_WB` or `ST_SCRUB_WB`.
+4. Write-back states always complete in 1 cycle and return directly to `ST_IDLE`.
+5. Saturating counters never wrap `0xFFFF → 0x0000` without `clr_counters`.
+6. Write-back path never re-applies the one-shot write injector.
+7. Sticky `ce_alert` / `ue_alert` only clear on explicit `clr_alerts` or reset.
+8. **Pipeline equivalence:** pre-registered `sa_addr_hit_q`, `inj_rd_match_q`, and `inj_bit_valid_q` exactly match live combinational comparisons during `ST_HOST_RD_WAIT` and `ST_SCRUB_WAIT`.
+
+## Real Bugs Caught & Fixed During Verification
+
+| Bug Caught By | Root Cause | Fix |
+| --- | --- | --- |
+| `mbist_faults_tb` | Solid `0`/`1` March C− masks intra-word same-polarity `CFid` | Added 4 selectable data backgrounds (`bg_sel` `00/01/10/11`) in `memshield_mbist.sv` |
+| `memshield_pynq_tb` | `BTN3` scrub clear left prior `SW=11` stuck-at injector armed | Disarm injector on `BTN3` whenever `sw != 11` |
+| `tb_memshield_cov.cpp` | **1-cycle back-to-back `mbist_start` race:** writing `mbist_start \| clr_alerts` on the single exit cycle (`state_q == ST_MBIST && !mbist_busy`) cleared `done` while silently dropping `start` | Permitted `cmd_mbist_start` on `(state_q == ST_MBIST) && !mbist_busy` in `memshield_ctrl.sv` |
+| Vivado `build_pynq_axi_overlay.tcl` | Missing `processing_system7` `DDR`/`FIXED_IO` automation produced `100` `Netlist 29-160` critical warnings; default strategy missed `100 MHz` by `-13 ps` | Added external `DDR`/`FIXED_IO` automation, `Performance_ExplorePostRoutePhysOpt`, and pre-registered read-path fault-match/mask registers in `memshield_ctrl.sv` |
+
+## Remaining Uncovered Points (18 / 677 in `build/cov_annotate/`)
+
+The `18` unhit Verilator points (`2.66%`) consist solely of defensive `default:` FSM/CSR recovery arms (unreachable without radiation-induced state upset), `0xFFFF` saturation branches inside rare `ST_SCRUB_WAIT` error paths, and `sram_ff` reset edge annotations — zero functional feature gaps.

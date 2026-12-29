@@ -42,8 +42,14 @@ jobs:
       - name: Exhaustive SECDED, March C- fault matrix, system, AXI4-Lite, PYNQ-Z2 & chipflow RTL benches
         run: make secded mbist sys axil pynq chipflow-rtl
 
-      - name: Mutation suite (kills 6/6 injected RTL bugs)
+      - name: Mutation suite (kills 12/12 injected RTL bugs)
         run: make mutate
+
+      - name: Verilator code coverage (incl. real 0xFFFF counter saturation)
+        run: make coverage
+
+      - name: Reliability & scrubber-sizing calculator
+        run: make reliability
 
       - name: Cocotb full-controller verification suite
         run: make cocotb
@@ -70,5 +76,7 @@ jobs:
           path: |
             build/secded_ref.json
             build/synth_top_stat.txt
+            build/cov_summary.txt
+            build/reliability_pynq.json
             tb/cocotb/results.xml
           if-no-files-found: warn

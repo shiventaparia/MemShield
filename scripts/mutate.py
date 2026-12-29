@@ -57,6 +57,48 @@ MUTANTS = [
         "  wire              has_err     = 1'b0;",
         "mbist",
     ),
+    (
+        "drop_ue_counter_inc",
+        "rtl/memshield_ctrl.sv",
+        "            if (ue_cnt_q != 16'hFFFF) begin\n              ue_cnt_q <= ue_cnt_q + 16'd1;\n            end",
+        "            ue_cnt_q <= ue_cnt_q + 16'd0;",
+        "sys",
+    ),
+    (
+        "break_rd_inj_disarm",
+        "rtl/memshield_ctrl.sv",
+        "          if (inj_rd_fire) begin\n            inj_arm_q <= 1'b0;",
+        "          if (inj_rd_fire) begin\n            inj_arm_q <= 1'b1;",
+        "sys",
+    ),
+    (
+        "scrubber_drop_pass_done",
+        "rtl/memshield_scrubber.sv",
+        "            pass_done <= 1'b1;",
+        "            pass_done <= 1'b0;",
+        "sys",
+    ),
+    (
+        "mbist_drop_m3_descent",
+        "rtl/memshield_mbist.sv",
+        "  wire dir_down   = (elem_q == ELEM_M3) || (elem_q == ELEM_M4);",
+        "  wire dir_down   = (elem_q == ELEM_M4);",
+        "mbist",
+    ),
+    (
+        "mbist_drop_bg_pattern",
+        "rtl/memshield_mbist.sv",
+        "      2'b01:   bg_word = 39'h2A_AAAA_AAAA;",
+        "      2'b01:   bg_word = 39'h00_0000_0000;",
+        "mbist",
+    ),
+    (
+        "break_sa_bit_valid",
+        "rtl/memshield_ctrl.sv",
+        "            inj_bit_valid_q  <= (req_wdata[29:24] < 6'd39);",
+        "            inj_bit_valid_q  <= 1'b0;",
+        "sys",
+    ),
 ]
 
 

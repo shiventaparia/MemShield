@@ -15,7 +15,7 @@ RTL_PYNQ := $(RTL_BRAM) fpga/memshield_pynq_core.sv
 
 SMT_SOLVER ?= z3
 
-.PHONY: all test ref secded mbist sys axil pynq chipflow-rtl formal lint lint-fpga mutate synth cocotb vcd clean
+.PHONY: all test ref secded mbist sys axil pynq chipflow-rtl formal lint coverage mutate reliability synth cocotb vcd clean
 
 all: ref secded mbist sys chipflow-rtl formal lint synth
 
@@ -59,6 +59,17 @@ pynq: build
 
 mutate:
 	python3 scripts/mutate.py
+
+reliability: build
+	python3 scripts/reliability_calc.py --depth 1024 --clk-mhz 100 --scrub-interval 1000 --json-out build/reliability_pynq.json
+
+coverage: build
+	verilator --cc --exe --build --coverage -j 0 -Wno-fatal -Wno-UNOPTFLAT \
+		--top-module memshield_top $(RTL_TOP) $(CURDIR)/tb/verilator/tb_memshield_cov.cpp \
+		--Mdir build/obj_cov -o Vmemshield_top
+	./build/obj_cov/Vmemshield_top
+	verilator_coverage --annotate build/cov_annotate --annotate-min 1 build/verilator_coverage.dat > build/cov_summary.txt
+	cat build/cov_summary.txt
 
 formal: build
 	@echo "[formal 1/3] secded_proof (Yosys SAT, all 2^32 words x 39 single + 741 double)"

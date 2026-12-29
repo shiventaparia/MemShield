@@ -160,6 +160,113 @@ class MemShield:
         }
 
 
+    def run_full_validation(self, report_path: str | None = None) -> dict[str, Any]:
+        """Turnkey PYNQ-Z2 silicon bring-up suite; exports JSON report for docs/."""
+        import json
+        from pathlib import Path
+
+        report: dict[str, Any] = {"board": "PYNQ-Z2 (xc7z020clg400-1)", "checks": {}}
+        report["identity"] = {
+            "version": hex(self.mmio.read(CSR_VERSION)),
+            "depth": self.depth,
+            "data_bits": self.data_bits,
+            "ecc_bits": self.ecc_bits,
+        }
+
+        # 1. Clean BRAM full-array walking pattern check
+        self.disarm_injector()
+        self.clear(demand_scrub=True, scrub_en=False)
+        for addr in (0, 1, 9, 255, 512, 1022, self.depth - 1):
+            pat = (0xA5A5_5A5A ^ (addr * 0x0101_0001)) & 0xFFFFFFFF
+            self.write_word(addr, pat)
+            got = self.read_word(addr)
+            if got != pat:
+                raise AssertionError(f"BRAM R/W mismatch @{addr}: {got:#x} != {pat:#x}")
+        st0 = self.status()
+        assert st0["ce_cnt"] == 0 and st0["ue_cnt"] == 0
+        report["checks"]["bram_rw_clean"] = "PASS"
+
+        # 2. Exhaustive 39 single-bit + 741 double-bit ECC matrix on live BRAM
+        ecc = self.verify_all_39_741(word_idx=9, pattern=0xCAFE_BABE)
+        assert ecc["single_ok"] == 39 and ecc["single_ce_cnt"] == 39
+        assert ecc["single_scrub_fix_cnt"] == 39
+        assert ecc["double_ue_cnt"] == 741 and ecc["double_ce_cnt"] == 0
+        report["checks"]["ecc_39_741"] = ecc
+
+        # 3. Verify UE non-writeback (re-reading UE word increments ue_cnt again)
+        self.clear(demand_scrub=True, scrub_en=False)
+        self.arm_xor_inject(9, 0x3)
+        self.write_word(9, 0x1234_5678)
+        _ = self.read_word(9)
+        _ = self.read_word(9)
+        st_ue = self.status()
+        assert st_ue["ue_cnt"] == 2 and st_ue["ce_cnt"] == 0 and st_ue["ue_alert"] == 1
+        report["checks"]["ue_non_writeback"] = "PASS"
+
+        # 4. Silent ECC parity-bit flip repaired strictly by autonomous background scrub
+        self.disarm_injector()
+        self.clear(demand_scrub=False, scrub_en=False)
+        self.arm_xor_inject(12, 1 << 36)
+        self.write_word(12, 0x55AA_1234)
+        self.mmio.write(CSR_SCRUB_INTERVAL, 1)
+        self.mmio.write(CSR_CTRL, (1 << 3) | (1 << 0))  # scrub_once=1, scrub_en=1
+        t0 = time.monotonic()
+        while time.monotonic() - t0 < 1.0:
+            if self.status()["scrub_pass_cnt"] >= 1:
+                break
+        st_sc = self.status()
+        assert st_sc["scrub_pass_cnt"] >= 1 and st_sc["scrub_fix_cnt"] >= 1
+        assert st_sc["last_from_scrub"] == 1 and st_sc["last_err_addr"] == 12
+        assert self.read_word(12) == 0x55AA_1234
+        self.mmio.write(CSR_CTRL, 0x02)  # stop periodic scrub, re-enable demand scrub
+        report["checks"]["background_scrub_ecc_bit36"] = "PASS"
+
+        # 5. March C- across all 4 data backgrounds (clean)
+        mbist_bg = {}
+        for bg in range(4):
+            t_s = time.perf_counter()
+            res = self.run_mbist(bg_sel=bg)
+            dt_ms = (time.perf_counter() - t_s) * 1e3
+            assert res["pass"] == 1
+            mbist_bg[f"bg{bg}"] = {"pass": 1, "wall_ms": round(dt_ms, 3)}
+        report["checks"]["mbist_4bg_clean"] = mbist_bg
+
+        # 6. Stuck-at detection matrix (data SA0/SA1 + ECC check-bit SA1 at low/mid/top)
+        sa_cases = [
+            ("data_sa0_w0_b19", 0, 19, 0),
+            ("ecc_sa1_w512_b35", 512, 35, 1),
+            ("ecc_sa1_w1023_b38", self.depth - 1, 38, 1),
+        ]
+        sa_res = {}
+        for label, w, b, v in sa_cases:
+            self.arm_stuck_at(w, b, v)
+            r = self.run_mbist(bg_sel=0)
+            assert r["pass"] == 0 and r["fail_addr"] == w and r["fail_mask"] == (1 << b)
+            sa_res[label] = {"fail_addr": r["fail_addr"], "fail_elem": r["fail_elem"], "fail_mask": hex(r["fail_mask"])}
+        self.disarm_injector()
+        report["checks"]["mbist_stuck_at"] = sa_res
+
+        # 7. Host AXI4-Lite round-trip latency estimate (1,000 reads + 1,000 writes)
+        t0 = time.perf_counter()
+        for i in range(1000):
+            self.write_word(i & (self.depth - 1), i)
+        t_wr = (time.perf_counter() - t0) * 1e3
+        t0 = time.perf_counter()
+        for i in range(1000):
+            _ = self.read_word(i & (self.depth - 1))
+        t_rd = (time.perf_counter() - t0) * 1e3
+        report["perf_mmio"] = {
+            "write_1000_ms": round(t_wr, 3),
+            "read_1000_ms": round(t_rd, 3),
+        }
+
+        if report_path:
+            p = Path(report_path)
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(json.dumps(report, indent=2), encoding="utf-8")
+        return report
+
+
 class _MockMMIO:
     def __init__(self):
         self.regs = {CSR_VERSION: 0x4D53_0100, CSR_CONFIG: (7 << 24) | (32 << 16) | 1024}

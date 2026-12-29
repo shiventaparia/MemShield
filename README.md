@@ -1,6 +1,11 @@
 # MemShield
 
-32-bit **SECDED(39,32) ECC memory controller** with **March C− MBIST**, **autonomous background & demand scrubbing**, **programmable fault injection**, **formal proofs**, **cocotb verification**, **PYNQ-Z2 FPGA support (4 KiB ECC Block RAM + AXI4-Lite + standalone bitstream)**, and an **IHP SG13G2 RTL-to-GDS flow** via [`chipflow`](https://github.com/noslacklabs/tapeout-automation).
+[![CI](https://github.com/shiventaparia/MemShield/actions/workflows/ci.yml/badge.svg)](https://github.com/shiventaparia/MemShield/actions/workflows/ci.yml)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
+![Target: PYNQ-Z2](https://img.shields.io/badge/FPGA-PYNQ--Z2%20(xc7z020)-green.svg)
+![PDK: IHP SG13G2](https://img.shields.io/badge/ASIC-IHP%20SG13G2%20(chipflow)-orange.svg)
+
+32-bit **SECDED(39,32) ECC memory controller** with **March C− MBIST**, **autonomous background & demand scrubbing**, **programmable fault injection**, **formal proofs**, **Verilator `97.0%` coverage**, **`12/12` mutation testing**, **cocotb verification**, **PYNQ-Z2 FPGA support (4 KiB ECC Block RAM + AXI4-Lite + standalone bitstream)**, and an **IHP SG13G2 RTL-to-GDS flow** via [`chipflow`](https://github.com/noslacklabs/tapeout-automation).
 
 ![MemShield architecture block diagram](docs/assets/architecture.svg)
 
@@ -19,9 +24,17 @@
 
 See [docs/architecture.md](docs/architecture.md) for the FSM table, complete 16-register CSR map, and word-oriented March C− data-background analysis.
 
+## Documentation Map
+
+- [docs/architecture.md](docs/architecture.md) — FSM table, 16-register CSR map, March C− backgrounds & triple-bit characterization
+- [docs/verification.md](docs/verification.md) — 7-layer verification pyramid, Verilator `97.0%` coverage, `12/12` mutants, formal invariants & bugs caught
+- [docs/reliability.md](docs/reliability.md) — analytical SER / MTTF / scrubber-sizing study (`1.54×10¹⁰×` UE risk reduction at `0.20%` idle bandwidth)
+- [docs/pynq-z2.md](docs/pynq-z2.md) & [docs/bringup-jan7.md](docs/bringup-jan7.md) — pinout, Vivado XC7Z020 results, RGB LED demo & Jan 7 hardware bring-up checklist
+- [docs/asic-results.md](docs/asic-results.md) — IHP SG13G2 `chipflow` / LibreLane die area, 3-corner OpenSTA timing, DRC/LVS & SDF probe results
+
 ## Verification Summary
 
-CI workflow [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs on every push (91 s, green on [`c198b77`](https://github.com/shiventaparia/MemShield/actions/runs/52559496094)):
+CI workflow [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs on every push (detailed breakdown in [docs/verification.md](docs/verification.md)):
 
 | Suite | Result | What It Proves |
 | --- | --- | --- |
@@ -32,21 +45,24 @@ CI workflow [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs on every
 | `chipflow` RTL / SDF bench (`memshield_chipflow_tb`) | **PASS (8/8)** | Passes on RTL and all 4 routed gate-level runs (`nodelay`, `sdf-min`, `sdf-typ`, `sdf-max`) |
 | AXI4-Lite 4 KiB BRAM (`memshield_axil_tb`) | **PASS (12/12)** | Simultaneous / `AW`-then-`W` / `W`-then-`AW`, CE heal, UE `OKAY` response + `irq_ue`, 1,024-word March C− pass & stuck-at catch |
 | PYNQ-Z2 PL core (`memshield_pynq_tb`) | **PASS (6/6)** | Auto-boot 1,024-word March C−, `SW=00/01/10/11` fault demos, RGB LED health telemetry, `BTN3` disarm & scrub |
-| Mutation suite (`scripts/mutate.py`) | **PASS (6/6)** | Kills `ue_allows_writeback`, `drop_ce_counter_sat`, `skip_demand_scrub_wb`, `break_wr_inj_disarm`, `mbist_skip_m4_descent`, `mbist_ignore_mismatch` |
-| Cocotb v1.9.2 (`tb/cocotb/test_memshield.py`) | **PASS (4/4)** | Randomized scoreboard under active scrubbing, exhaustive 39 single-bit + heal, exhaustive 741 double-bit + UE non-writeback, background scrub + March C− |
+| Verilator code coverage (`make coverage`) | **PASS (`97.00%`)** | `659/677` points, `108/108` checks across `264,168` cycles incl. real `0xFFFF` saturation of `ce_cnt`, `ue_cnt`, and `inj_cnt` |
+| Mutation suite (`scripts/mutate.py`) | **PASS (`12/12`)** | Kills `12/12` injected single-line bugs across `ctrl`, `mbist`, and `scrubber` (`0` survivors) |
+| Cocotb v1.9.2 (`tb/cocotb/test_memshield.py`) | **PASS (6/6)** | Scoreboard under active scrub, exhaustive 39/741, bg scrub + March C−, read disturb & all CSRs, all 4 MBIST backgrounds & abort |
 | Formal SECDED proof (`formal/secded_proof.ys`) | **PASS (4/4)** | Unbounded Yosys SAT proof (0.72 s) over **all $2^{32}$ data words** via GF(2) linearity: zero-error, full linearity, all 39 SEC, all 741 DED |
-| Formal BMC (`mbist_formal`, `ctrl_formal`) | **PASS** | `yosys-smtbmc` + `z3`/`yices2`: MBIST depth 25 (2 s), controller depth 20 (13 s) — legal FSM, mutual exclusion, UE non-writeback, counter saturation |
+| Formal BMC (`mbist_formal`, `ctrl_formal`) | **PASS** | `yosys-smtbmc` + `z3`/`yices2`: MBIST depth 25 (2 s), controller depth 20 (26 s) — legal FSM, mutual exclusion, UE non-writeback, saturation, pipeline equivalence |
 | Verilator lint (`-Wall`) | **PASS** | `0` warnings, `0` errors across `memshield_top`, `memshield_axil`, and `memshield_pynq_core` |
 
 ## PYNQ-Z2 FPGA Results (`xc7z020clg400-1`, Vivado 2022.2)
 
-Complete board pinout, switch/button/RGB LED demo guide, Python MMIO driver ([`pynq/memshield_pynq.py`](pynq/memshield_pynq.py)), and Jupyter notebook ([`pynq/MemShield_Demo.ipynb`](pynq/MemShield_Demo.ipynb)) are in [docs/pynq-z2.md](docs/pynq-z2.md).
+Complete board pinout, switch/button/RGB LED demo guide, Python MMIO driver ([`pynq/memshield_pynq.py`](pynq/memshield_pynq.py)), Jupyter notebook ([`pynq/MemShield_Demo.ipynb`](pynq/MemShield_Demo.ipynb)), and Jan 7 bring-up checklist ([docs/bringup-jan7.md](docs/bringup-jan7.md)) are in [docs/pynq-z2.md](docs/pynq-z2.md).
 
 | Build (4 KiB = `1,024 × 39b` BRAM) | LUTs | FFs | BRAM | DSP | `WNS` / `WHS` @ 100 MHz | `Fmax` | Power | Status |
 | --- | ---: | ---: | ---: | ---: | :---: | ---: | ---: | --- |
-| `memshield_pynq_z2` (PL-only demo + PLL) | **`700`** (`1.32%`) | `449` (`0.42%`) | `1.5` | `0` | `+0.826` / `+0.131 ns` | `~109.0 MHz` | `0.235 W` | Bitstream built (`0` errors) |
-| `memshield_axil` (OOC AXI4-Lite IP) | **`930`** (`1.75%`) | `490` (`0.46%`) | `1.5` | `0` | `+0.216` / `+0.158 ns` | **`102.19 MHz`** | `0.119 W` | Routed (`0` errors) |
-| `memshield_bd_wrapper` (PS7 + AXI overlay) | **`1,335`** (`2.51%`) | `993` (`0.93%`) | `1.5` | `0` | `+0.249` / `+0.041 ns` | `~102.6 MHz` | `1.682 W` | `.bit` + `.hwh` built (`0` errors) |
+| `memshield_pynq_z2` (PL-only demo + PLL) | **`722`** (`1.36%`) | `458` (`0.43%`) | `1.5` | `0` | **`+1.054`** / `+0.122 ns` | **`~111.8 MHz`** | `0.231 W` | Bitstream built (`0` errors) |
+| `memshield_axil` (OOC AXI4-Lite IP) | **`897`** (`1.69%`) | `532` (`0.50%`) | `1.5` | `0` | `+0.108` / `+0.143 ns` | **`101.09 MHz`** | `0.121 W` | Routed (`0` errors) |
+| `memshield_bd_wrapper` (PS7 + AXI overlay)\* | **`1,335`** (`2.51%`) | `993` (`0.93%`) | `1.5` | `0` | `+0.249` / `+0.041 ns` | `~102.6 MHz` | `1.682 W` | `.bit` + `.hwh` built (`0` errors) |
+
+\* Pre-patch baseline; rebuilt via `scripts/build_pynq_axi_overlay.tcl`. See [docs/pynq-z2.md](docs/pynq-z2.md) for critical-path details.
 
 ## IHP SG13G2 ASIC Results (`chipflow` / LibreLane)
 
@@ -71,8 +87,8 @@ Measured from GitHub Actions run [`52559496215`](https://github.com/shiventapari
 ## Reproducing Locally
 
 ```sh
-# RTL simulations, reference model, mutation suite, lint, and generic Yosys synthesis
-make ref secded mbist sys axil pynq chipflow-rtl mutate lint synth
+# RTL simulations, reference model, mutation suite, Verilator coverage, reliability calc, lint & synthesis
+make ref secded mbist sys axil pynq chipflow-rtl mutate coverage reliability lint synth
 
 # Generate VCD traces and render architecture / matrix / waveform SVGs
 make vcd

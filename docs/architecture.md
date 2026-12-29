@@ -8,6 +8,8 @@ MemShield wraps OpenTitan's compact, Apache-2.0 odd-weight-column Hsiao SECDED `
 
 - **Single shared encoder/decoder pair** across host reads, host writes, demand scrubbing, and background scrubbing.
 - **Pipelined CE repair (`wb_data_q`)** that avoids cascading `dec → enc` in a single clock cycle, keeping critical paths short.
+- **Pre-registered read-path fault matching** (`sa_addr_hit_q`, `inj_rd_match_q`, `sa_bit_mask_q`) latched at read launch / CSR write — removes the 16-bit address comparator and 39-bit shifter from the `SRAM → SECDED` critical path with zero added latency (proven equivalent by formal assertion #8).
+- **Back-to-back MBIST restart safety**: permits `mbist_start` during the single `ST_MBIST && !mbist_busy` exit cycle so tight polling loops never lose a restart command.
 - **Strict UE non-writeback invariant**: double-bit uncorrectable errors (`err == 2'b10`) assert sticky `irq_ue` / `ue_alert`, increment saturating `ue_cnt`, latch diagnostics (`LAST_ERR`), and **never** write back a potentially corrupted word.
 - **Host-priority autonomous scrubber (`memshield_scrubber`)**: supports periodic sweeping (`SCRUB_INTERVAL`) and one-shot full-memory sweeps (`CTRL.scrub_once`), pausing cleanly during MBIST.
 - **Canonical 6-element March C− MBIST (`memshield_mbist`)**: operates directly on raw 39-bit codewords (covering both 32 data bitcells and 7 ECC parity bitcells) with four selectable data backgrounds (`00`: solid `0`, `01`: `0x2A_AAAA_AAAA`, `10`: `0x33_3333_3333`, `11`: `0x0F_0F0F_0F0F`) to address intra-word coupling faults.
