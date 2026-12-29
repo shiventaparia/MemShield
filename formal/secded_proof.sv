@@ -3,16 +3,19 @@
 //
 // Unbounded formal proof for OpenTitan prim_secded_39_32_{enc,dec} over ALL
 // 2^32 data words simultaneously (proved via Yosys native SAT in < 2 seconds):
-//   - Zero-bit error: err == 2'b00, syndrome == 0, data_o == data_i
-//   - All 39 single-bit error positions: err == 2'b01, syndrome != 0, data_o == data_i
-//   - All 741 double-bit error pairs:    err == 2'b10, syndrome != 0
-// Uses guarded assertions (no $assume) so Yosys `sat -prove-asserts -verify`
-// proves the full theorem directly.
+//   - ok_clean: 0-bit errors give err == 2'b00, syndrome == 0, data_o == data_i
+//   - ok_1bit:  all 39 single-bit flips give err == 2'b01, syndrome != 0, data_o == data_i
+//   - ok_2bit:  all 741 double-bit pairs give err == 2'b10, syndrome != 0
+// Exposes plain boolean outputs for `sat -prove` so the script is compatible
+// with both Yosys 0.23 ($assert) and Yosys 0.33+ ($check).
 
 module secded_proof (
-  input wire [31:0] data_i,
-  input wire [5:0]  pos_a,
-  input wire [5:0]  pos_b
+  input  wire [31:0] data_i,
+  input  wire [5:0]  pos_a,
+  input  wire [5:0]  pos_b,
+  output wire        ok_clean,
+  output wire        ok_1bit,
+  output wire        ok_2bit
 );
 
   function [38:0] onehot39(input [5:0] idx);
@@ -59,19 +62,11 @@ module secded_proof (
     .err_o      (err_2bit)
   );
 
-  always @(*) begin
-    // 0-bit invariant over all 2^32 words
-    assert(err_clean == 2'b00 && syn_clean == 7'd0 && dec_clean == data_i);
+  wire valid_a  = (pos_a < 6'd39);
+  wire valid_ab = valid_a && (pos_b < 6'd39) && (pos_a < pos_b);
 
-    if (pos_a < 6'd39) begin
-      // 1-bit SEC invariant over all 2^32 words x all 39 positions
-      assert(err_1bit == 2'b01 && syn_1bit != 7'd0 && dec_1bit == data_i);
-
-      if (pos_b < 6'd39 && pos_a < pos_b) begin
-        // 2-bit DED invariant over all 2^32 words x all 741 pairs
-        assert(err_2bit == 2'b10 && syn_2bit != 7'd0);
-      end
-    end
-  end
+  assign ok_clean = (err_clean == 2'b00) && (syn_clean == 7'd0) && (dec_clean == data_i);
+  assign ok_1bit  = !valid_a  || ((err_1bit == 2'b01) && (syn_1bit != 7'd0) && (dec_1bit == data_i));
+  assign ok_2bit  = !valid_ab || ((err_2bit == 2'b10) && (syn_2bit != 7'd0));
 
 endmodule
