@@ -1,12 +1,17 @@
-# Unbounded formal proof of OpenTitan SECDED(39,32) encoder/decoder via Yosys SAT.
-# Proves over ALL 2^32 data words simultaneously:
-#   - ok_clean: 0-bit errors -> err == 2'b00, syndrome == 0, data_o == data_i
-#   - ok_1bit:  all 39 single-bit flips -> err == 2'b01, syndrome != 0, data_o == data_i
-#   - ok_2bit:  all 741 double-bit pairs -> err == 2'b10, syndrome != 0
+# Unbounded formal proof of OpenTitan SECDED(39,32) via Yosys SAT (split theorems).
+# Proves over ALL 2^32 data words x ALL 39 single-bit & ALL 741 double-bit errors:
+#   1. ok_clean: syn(enc(d)) == 0, err == 2'b00, dec(enc(d)) == d   (all 2^32 d)
+#   2. ok_lin:   exact GF(2) linearity for all d in 2^32, e in 2^39
+#   3. ok_1bit:  all 39 weight-1 errors give err == 2'b01, syn != 0, dec == 0
+#   4. ok_2bit:  all 741 weight-2 pairs give err == 2'b10, syn != 0
 read_verilog -sv rtl/prim_secded_39_32_enc.sv
 read_verilog -sv rtl/prim_secded_39_32_dec.sv
 read_verilog -sv formal/secded_proof.sv
 prep -top secded_proof
 flatten
-opt
-sat -prove ok_clean 1 -prove ok_1bit 1 -prove ok_2bit 1 -verify -seq 1
+opt_expr
+opt_clean
+sat -prove ok_clean 1 -verify -seq 1
+sat -prove ok_lin   1 -verify -seq 1
+sat -prove ok_1bit  1 -verify -seq 1
+sat -prove ok_2bit  1 -verify -seq 1
