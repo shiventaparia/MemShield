@@ -10,6 +10,8 @@ RTL_CORE := \
 
 RTL_TOP := $(RTL_CORE) rtl/memshield_sram_ff.sv rtl/memshield_top.sv
 
+SMT_SOLVER ?= z3
+
 .PHONY: all test ref secded mbist sys chipflow-rtl formal lint synth cocotb vcd clean
 
 all: ref secded mbist sys chipflow-rtl formal lint synth
@@ -44,12 +46,15 @@ chipflow-rtl: build
 	vvp build/memshield_chipflow.vvp
 
 formal: build
-	yosys -s formal/secded_proof.ys > build/secded_proof.log
+	@echo "[formal 1/3] secded_proof (Yosys SAT, all 2^32 words x 39 single + 741 double)"
+	timeout 120 yosys -s formal/secded_proof.ys > build/secded_proof.log
 	grep -E "SAT proof|SUCCESS" build/secded_proof.log
+	@echo "[formal 2/3] mbist_formal (yosys-smtbmc, solver=$(SMT_SOLVER), depth=25)"
 	yosys -q -s formal/mbist_bmc.ys
-	yosys-smtbmc -s z3 --unroll --noprogress -t 25 build/mbist_formal.smt2
+	timeout 120 yosys-smtbmc -s $(SMT_SOLVER) --unroll --noprogress -t 25 build/mbist_formal.smt2
+	@echo "[formal 3/3] ctrl_formal (yosys-smtbmc, solver=$(SMT_SOLVER), depth=20)"
 	yosys -q -s formal/ctrl_bmc.ys
-	yosys-smtbmc -s z3 --unroll --noprogress -t 20 build/ctrl_formal.smt2
+	timeout 180 yosys-smtbmc -s $(SMT_SOLVER) --unroll --noprogress -t 20 build/ctrl_formal.smt2
 
 lint:
 	verilator --lint-only -Wall --top-module memshield_top $(RTL_TOP)

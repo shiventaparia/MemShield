@@ -24,6 +24,11 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y iverilog yosys verilator z3 g++ make python3 python3-venv python3-pip
+          sudo apt-get install -y yices2 || true
+          yosys -V
+          verilator --version
+          z3 --version
+          command -v yices-smt2 || true
 
       - name: Install cocotb
         run: |
@@ -41,7 +46,12 @@ jobs:
         run: make cocotb
 
       - name: Formal proofs (SECDED unbounded + MBIST & controller BMC)
-        run: make formal
+        run: |
+          if command -v yices-smt2 >/dev/null 2>&1; then
+            make formal SMT_SOLVER=yices
+          else
+            make formal SMT_SOLVER=z3
+          fi
 
       - name: Verilator lint (-Wall)
         run: make lint
