@@ -37,6 +37,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: noslacklabs/tapeout-automation
+          ref: dc25931050432543ca2094a08e32d20db60f7f99  # chipflow used in run 52586739903
           path: .chipflow
 
       - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c  # v32.1.1
