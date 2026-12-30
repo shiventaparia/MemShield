@@ -102,7 +102,8 @@ MUTANTS = [
 ]
 
 
-def run_suite(work: Path, suite: str) -> int:
+def run_suite(work: Path, suite: str) -> bool:
+    """Return whether the bench detected a fault. Tool failures abort the run."""
     if suite == "mbist":
         srcs = ["rtl/memshield_mbist.sv", "tb/sram_fault_model.sv", "tb/mbist_faults_tb.sv"]
     else:
@@ -121,10 +122,11 @@ def run_suite(work: Path, suite: str) -> int:
         ["iverilog", "-g2012", "-o", str(vvp), *srcs],
         cwd=work,
         stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        text=True,
     )
     if comp.returncode != 0:
-        return 1
+        sys.exit(f"{suite}: iverilog failed (exit {comp.returncode})\n{comp.stderr}")
     sim = subprocess.run(
         ["vvp", str(vvp)],
         cwd=work,
@@ -133,26 +135,38 @@ def run_suite(work: Path, suite: str) -> int:
         text=True,
         timeout=30,
     )
-    if sim.returncode != 0 or "FAIL:" in sim.stdout:
-        return 1
-    return 0
+    lines = sim.stdout.splitlines()
+    detected = any(line.startswith("FAIL:") for line in lines)
+    if not any(line.startswith("SUMMARY:") for line in lines) or (sim.returncode and not detected):
+        sys.exit(f"{suite}: incomplete or failed vvp run (exit {sim.returncode})\n{sim.stdout}")
+    return detected
+
+
+def copy_sources(work: Path) -> None:
+    shutil.copytree(ROOT / "rtl", work / "rtl")
+    shutil.copytree(ROOT / "tb", work / "tb")
 
 
 def main() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        work = Path(td)
+        copy_sources(work)
+        for suite in sorted({m[-1] for m in MUTANTS}):
+            if run_suite(work, suite):
+                sys.exit(f"{suite}: unmodified RTL failed, cannot score mutants")
+
     killed = 0
     survived = 0
     for name, rel, old, new, suite in MUTANTS:
         with tempfile.TemporaryDirectory() as td:
             work = Path(td)
-            shutil.copytree(ROOT / "rtl", work / "rtl")
-            shutil.copytree(ROOT / "tb", work / "tb")
+            copy_sources(work)
             target = work / rel
             src = target.read_text(encoding="utf-8")
             assert old in src, f"Mutant anchor not found for {name} in {rel}"
             # Replace only first occurrence to keep mutant minimal
             target.write_text(src.replace(old, new, 1), encoding="utf-8")
-            rc = run_suite(work, suite)
-            if rc != 0:
+            if run_suite(work, suite):
                 killed += 1
                 print(f"KILLED:   {name} ({suite})")
             else:
