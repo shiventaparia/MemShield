@@ -66,15 +66,18 @@ See [docs/pynq-z2.md](docs/pynq-z2.md) for critical-path details and SHA-256 has
 
 ## IHP SG13G2 ASIC Results (`chipflow` / LibreLane)
 
-Measured from GitHub Actions run [`52586739903`](https://github.com/shiventaparia/MemShield/actions/runs/52586739903) (`894517c`, current `HEAD`; prior `c198b77` baseline [`52559496215`](https://github.com/shiventaparia/MemShield/actions/runs/52559496215) comparison in [docs/asic-results.md](docs/asic-results.md)), `20.0 ns / 50 MHz` constraint, `signoff_ready: false`:
+**24/24 required checks passed** in an isolated Linux build of [`15eb45d`](https://github.com/shiventaparia/MemShield/tree/15eb45d) at 20 ns / 50 MHz. Clock-tree synthesis inserted four intermediate buffers. Root fanout fell from 16 to 4 with the Liberty limit unchanged at 8. OpenSTA reported zero slew, capacitance, fanout, setup or hold violations at all three corners.
 
-| Die Area | Core Area | Logic/FF Cells | Power (`typ 50 MHz`) | Setup Slack (`fast / typ / slow`) | Achieved `Fmax` (`slow`) | DRC / LVS | Checks |
-| ---: | ---: | ---: | ---: | :---: | ---: | :---: | :---: |
-| **`251,791 µm²`** (`244k` @ `c198b77`) | `230,890 µm²` | `8,534` (`58.3%` util) | **`5.491 mW`** | `+11.43 / +9.70 / +6.06 ns` | **`71.74 MHz`** (`86.38 MHz` @ `c198b77`) | **0 DRC / LVS match** | **`23 / 24` PASS**\* |
+| Build | Logic/FF/buffer cells | Power (typ, 50 MHz) | Setup slack (fast / typ / slow) | Slow-corner Fmax estimate | DRC / LVS | Checks |
+| --- | ---: | ---: | ---: | ---: | :---: | ---: |
+| [`894517c`, Actions run 52586739903](https://github.com/shiventaparia/MemShield/actions/runs/52586739903) | 8,534 | 5.491 mW | +11.43 / +9.70 / +6.06 ns | 71.74 MHz | 0 / match | 23/24 |
+| [`15eb45d`, local chipflow output](docs/reports/sg13g2-15eb45d.json) | 8,538 | 5.512 mW | +11.44 / +9.82 / +6.26 ns | 72.80 MHz | 0 / match | **24/24** |
 
-\* Sole failure: `timing_limits` reports `1` max-fanout violation across all routed nets — `clkbuf_0_clk/X` (`Limit = 8`, `Fanout = 16`), unchanged under both `CTS_MAX_CAP = 0.15 pF` and `0.06 pF` because OpenROAD `26Q4`'s `ClockDelayModel::maxLoad` evaluates Liberty `max_capacitance` (`4.8 pF`) instead of `sg13g2_stdcell`'s `default_max_fanout = 8`. All slew, cap, setup, hold, DRC, LVS, antenna, XOR, SPEF, and SDF-annotated routed simulations pass. See [docs/asic-results.md](docs/asic-results.md#open-item-root-cause-of-single-timing_limits-violation).
+Both builds have a 251,791 µm² die and a 230,890 µm² core. The revised layout passed 8/8 cases without delays and at each of the three SDF corners. **`signoff_ready: false`** still applies to this development macro. See [measured results, limitations and reproduction steps](docs/asic-results.md#clock-tree-comparison).
 
-![Routed IHP SG13G2 GDSII layout of MemShield](docs/assets/memshield_gds.png)
+![Archived IHP SG13G2 layout at 894517c](docs/assets/memshield_gds.png)
+
+*Archived layout at `894517c`.*
 
 ## SECDED(39,32) Matrix & Simulation Waveforms
 
@@ -100,7 +103,7 @@ make formal
 # Cocotb full-controller verification suite (cocotb 1.8 / 1.9.x)
 make cocotb
 
-# ASIC RTL-to-GDS (with chipflow / LibreLane IHP SG13G2 toolchain)
+# ASIC RTL-to-GDS after the pinned toolchain setup in docs/asic-results.md
 chipflow build chip.toml --json > build_chipflow.json
 chipflow report . --format html --out chipflow_report.html
 ```

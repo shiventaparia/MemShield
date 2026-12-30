@@ -1,0 +1,46 @@
+{
+  "run": "/ms/design/builds/run-20261230T221909.733442Z-16a2ac89d7a8",
+  "exit_code": 0,
+  "verdict": "PASS",
+  "failed": [],
+  "warnings": [],
+  "timing": [
+    {
+      "corner": "fast_1p32V_m40C",
+      "clock": "clk",
+      "period_ns": 20.0,
+      "setup_ns": 11.4417,
+      "hold_ns": 0.1074,
+      "violations": 0,
+      "fmax_mhz": 116.8451
+    },
+    {
+      "corner": "slow_1p08V_125C",
+      "clock": "clk",
+      "period_ns": 20.0,
+      "setup_ns": 6.2645,
+      "hold_ns": 0.3792,
+      "violations": 0,
+      "fmax_mhz": 72.8043
+    },
+    {
+      "corner": "typ_1p20V_25C",
+      "clock": "clk",
+      "period_ns": 20.0,
+      "setup_ns": 9.8196,
+      "hold_ns": 0.2874,
+      "violations": 0,
+      "fmax_mhz": 98.2284
+    }
+  ],
+  "design": {
+    "die_area_um2": 251791,
+    "core_area_um2": 230890,
+    "cells": 8538,
+    "utilization_pct": 58.32,
+    "power_mw": 5.512,
+    "wirelength_um": 333067
+  },
+  "flow_errors": [],
+  "stage_errors": {}
+}

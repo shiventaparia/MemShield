@@ -44,7 +44,7 @@ Both single-clock harnesses now use `async2sync` to lower the checks before `wri
 | MBIST | 8 / 2 | PASS, depth 25 | `mbist_drop_bg_pattern` fails at step 3 |
 | Controller | 18 / 1 | PASS, depth 20 | `ue_allows_writeback` fails at step 4 |
 
-The following properties are bounded by the indicated depths. The longer simulation exercises saturation states that cannot be reached from reset within these bounds.
+The ASIC toolchain's Yosys 0.72 export preserved the same assertion and assumption counts. The following properties are bounded by the indicated depths. The longer simulation exercises saturation states that cannot be reached from reset within these bounds.
 
 1. Legal FSM state encoding (`state_q <= ST_MBIST`, `mbist` legal transitions).
 2. Strict single-port SRAM mutual exclusion (host, scrubber, and MBIST never collide).
@@ -66,4 +66,4 @@ The following properties are bounded by the indicated depths. The longer simulat
 
 ## Verilator coverage by build
 
-The original report recorded `659/677` points (`97.0%` as printed, 18 unhit). [CI on `a97c43e`](https://github.com/shiventaparia/MemShield/actions/runs/52590428998) and local runs of the baseline and review branch with Verilator 5.032 report `579/624` (`92.00%` as printed, 45 unhit). Both local runs passed `108/108` checks over `264,168` cycles. Compare counts with the same tool version and flags. Run `make coverage` to inspect the annotations in `build/cov_annotate/`.
+The original report recorded `659/677` points (`97.0%` as printed, 18 unhit). [CI on `a97c43e`](https://github.com/shiventaparia/MemShield/actions/runs/52590428998) and local runs of the baseline and review branch with Verilator 5.032 report `579/624` (`92.00%` as printed, 45 unhit). Both local runs passed `108/108` checks over `264,168` cycles. A separate `make coverage` run with the ASIC toolchain’s Verilator 5.054 also passed all 108 checks and gave separate line (73/77), branch (102/114), expression (261/293) and toggle (2,788/3,440) counts. Compare counts with the same tool version and flags. Run `make coverage` to inspect the annotations in `build/cov_annotate/`.
