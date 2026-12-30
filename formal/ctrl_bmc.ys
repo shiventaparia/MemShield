@@ -6,4 +6,8 @@ read -formal -sv rtl/memshield_scrubber.sv
 read -formal -sv rtl/memshield_ctrl.sv
 read -formal -sv formal/ctrl_formal.sv
 prep -top ctrl_formal
+# Lower clocked $check cells for this single-clock harness before SMT export.
+async2sync
+select -assert-any t:$assert
+select -assert-any t:$assume
 write_smt2 -wires build/ctrl_formal.smt2
