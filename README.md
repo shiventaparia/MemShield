@@ -5,7 +5,7 @@
 ![Target: PYNQ-Z2](https://img.shields.io/badge/FPGA-PYNQ--Z2%20(xc7z020)-green.svg)
 ![PDK: IHP SG13G2](https://img.shields.io/badge/ASIC-IHP%20SG13G2%20(chipflow)-orange.svg)
 
-32-bit **SECDED(39,32) ECC memory controller** with **March C− MBIST**, **autonomous background & demand scrubbing**, **programmable fault injection**, **formal proofs**, **Verilator `97.0%` coverage**, **`12/12` mutation testing**, **cocotb verification**, **PYNQ-Z2 FPGA support (4 KiB ECC Block RAM + AXI4-Lite + standalone bitstream)**, and an **IHP SG13G2 RTL-to-GDS flow** via [`chipflow`](https://github.com/noslacklabs/tapeout-automation).
+32-bit **SECDED(39,32) ECC memory controller** with **March C− MBIST**, **autonomous background & demand scrubbing**, **programmable fault injection**, **formal proofs**, **Verilator coverage**, **`12/12` mutation testing**, **cocotb verification**, **PYNQ-Z2 FPGA support (4 KiB ECC Block RAM + AXI4-Lite + standalone bitstream)**, and an **IHP SG13G2 RTL-to-GDS flow** via [`chipflow`](https://github.com/noslacklabs/tapeout-automation).
 
 ![MemShield architecture block diagram](docs/assets/architecture.svg)
 
@@ -27,7 +27,7 @@ See [docs/architecture.md](docs/architecture.md) for the FSM table, complete 16-
 ## Documentation Map
 
 - [docs/architecture.md](docs/architecture.md) — FSM table, 16-register CSR map, March C− backgrounds & triple-bit characterization
-- [docs/verification.md](docs/verification.md) — 7-layer verification pyramid, Verilator `97.0%` coverage, `12/12` mutants, formal invariants & bugs caught
+- [docs/verification.md](docs/verification.md) — 7-layer verification pyramid, Verilator coverage by tool version, `12/12` mutants, formal invariants & bugs caught
 - [docs/reliability.md](docs/reliability.md) — analytical SER / MTTF / scrubber-sizing study (`1.54×10¹⁰×` UE risk reduction at `0.20%` idle bandwidth)
 - [docs/pynq-z2.md](docs/pynq-z2.md) & [docs/bringup-jan7.md](docs/bringup-jan7.md) — pinout, Vivado XC7Z020 results, RGB LED demo & Jan 7 hardware bring-up checklist
 - [docs/asic-results.md](docs/asic-results.md) — IHP SG13G2 `chipflow` / LibreLane die area, 3-corner OpenSTA timing, DRC/LVS & SDF probe results
@@ -45,11 +45,11 @@ CI workflow [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs on every
 | `chipflow` RTL / SDF bench (`memshield_chipflow_tb`) | **PASS (8/8)** | Passes on RTL and all 4 routed gate-level runs (`nodelay`, `sdf-min`, `sdf-typ`, `sdf-max`) |
 | AXI4-Lite 4 KiB BRAM (`memshield_axil_tb`) | **PASS (12/12)** | Simultaneous / `AW`-then-`W` / `W`-then-`AW`, CE heal, UE `OKAY` response + `irq_ue`, 1,024-word March C− pass & stuck-at catch |
 | PYNQ-Z2 PL core (`memshield_pynq_tb`) | **PASS (6/6)** | Auto-boot 1,024-word March C−, `SW=00/01/10/11` fault demos, RGB LED health telemetry, `BTN3` disarm & scrub |
-| Verilator code coverage (`make coverage`) | **PASS (`97.00%`)** | `659/677` points, `108/108` checks across `264,168` cycles incl. real `0xFFFF` saturation of `ce_cnt`, `ue_cnt`, and `inj_cnt` |
+| Verilator code coverage (`make coverage`) | **PASS (5.032)** | `579/624` points ([CI run](https://github.com/shiventaparia/MemShield/actions/runs/52590428998)), `108/108` checks across `264,168` cycles incl. real `0xFFFF` saturation of `ce_cnt`, `ue_cnt`, and `inj_cnt` |
 | Mutation suite (`scripts/mutate.py`) | **PASS (`12/12`)** | Kills `12/12` injected single-line bugs across `ctrl`, `mbist`, and `scrubber` (`0` survivors) |
 | Cocotb v1.9.2 (`tb/cocotb/test_memshield.py`) | **PASS (6/6)** | Scoreboard under active scrub, exhaustive 39/741, bg scrub + March C−, read disturb & all CSRs, all 4 MBIST backgrounds & abort |
 | Formal SECDED proof (`formal/secded_proof.ys`) | **PASS (4/4)** | Unbounded Yosys SAT proof (0.72 s) over **all $2^{32}$ data words** via GF(2) linearity: zero-error, full linearity, all 39 SEC, all 741 DED |
-| Formal BMC (`mbist_formal`, `ctrl_formal`) | **PASS** | `yosys-smtbmc` + `z3`/`yices2`: MBIST depth 25 (2 s), controller depth 20 (26 s) — legal FSM, mutual exclusion, UE non-writeback, saturation, pipeline equivalence |
+| Formal BMC (`mbist_formal`, `ctrl_formal`) | **PASS** | `yosys-smtbmc` + `z3`/`yices2`: MBIST depth 25 (8 assertions), controller depth 20 (18 assertions) — legal FSM, mutual exclusion, UE non-writeback, saturation, pipeline equivalence |
 | Verilator lint (`-Wall`) | **PASS** | `0` warnings, `0` errors across `memshield_top`, `memshield_axil`, and `memshield_pynq_core` |
 
 ## PYNQ-Z2 FPGA Results (`xc7z020clg400-1`, Vivado 2022.2)
@@ -62,7 +62,7 @@ Complete board pinout, switch/button/RGB LED demo guide, Python MMIO driver ([`p
 | `memshield_axil` (OOC AXI4-Lite IP) | **`897`** (`1.69%`) | `532` (`0.50%`) | `1.5` | `0` | `+0.108` / `+0.143 ns` | **`101.09 MHz`** | `0.121 W` | Routed (`0` errors) |
 | `memshield_bd_wrapper` (PS7 + AXI overlay) | **`1,301`** (`2.45%`) | `1,035` (`0.97%`) | `1.5` | `0` | **`+0.250`** / `+0.057 ns` | `~102.6 MHz` | `1.682 W` | `.bit` + `.hwh` built (`0` errors) |
 
-See [docs/pynq-z2.md](docs/pynq-z2.md) for critical-path details and SHA-256 hashes of both current-`HEAD` bitstreams.
+See [docs/pynq-z2.md](docs/pynq-z2.md) for critical-path details and SHA-256 hashes of both archived bitstreams.
 
 ## IHP SG13G2 ASIC Results (`chipflow` / LibreLane)
 
