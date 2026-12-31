@@ -10,11 +10,13 @@ MemShield uses a **7-layer verification pyramid** combining exhaustive simulatio
 | 2. Exhaustive SECDED RTL | `tb/secded_exhaustive_tb.sv` | **PASS** | `70/70` clean, `2,730/2,730` single-bit, `51,870/51,870` double-bit, `0` failures |
 | 3. March C− Fault Matrix | `tb/mbist_faults_tb.sv` + `tb/sram_fault_model.sv` | **PASS (19/19)** | SAF0/SAF1 (data + ECC), TF↑/TF↓, inter-word CFin/CFid (both directions & polarities), AF aliasing, intra-word CFid solid-bg masking (`bg=00`) & complementary-bg detection (`bg=01`/`10`) |
 | 4. System / Bus / Board RTL | `memshield_sys_tb`, `memshield_axil_tb`, `memshield_pynq_tb`, `memshield_chipflow_tb` | **PASS (46/46)** | `20/20` full controller, `12/12` AXI4-Lite 4 KiB BRAM (`AW`/`W` orderings, `OKAY` on UE), `6/6` PYNQ-Z2 PL core, `8/8` `chipflow` RTL & post-route SDF |
-| 5. Verilator Code Coverage | `tb/verilator/tb_memshield_cov.cpp` (`make coverage`) | **PASS (`659/677` = `97.0%`)** | `108/108` checks across `264,168` cycles; exercises all 6 FSM states, all 16 CSRs, all 4 injector modes (incl. `inj_bit >= 39`), all 4 MBIST backgrounds, abort, scrubber clamp, and **real `0xFFFF` saturation** of `ce_cnt`, `ue_cnt`, and `inj_cnt` |
+| 5. Verilator Code Coverage | `tb/verilator/tb_memshield_cov.cpp` (`make coverage`) | **PASS (5.032, `579/624` points)** | `108/108` checks across `264,168` cycles; exercises all 6 FSM states, all 16 CSRs, all 4 injector modes (incl. `inj_bit >= 39`), all 4 MBIST backgrounds, abort, scrubber clamp, and **real `0xFFFF` saturation** of `ce_cnt`, `ue_cnt`, and `inj_cnt` |
 | 6. Mutation Testing | `scripts/mutate.py` (`make mutate`) | **PASS (`12/12` killed)** | Injects realistic single-line RTL bugs across `ctrl`, `mbist`, and `scrubber`; `0` survivors |
 | 7. Cocotb + Formal Proofs | `tb/cocotb/test_memshield.py` + `formal/*.ys` | **PASS (`6` tests + `4` SAT + `2` BMC)** | Randomized scoreboard under active scrubbing, exhaustive 39/741, read disturb, all 4 MBIST backgrounds & abort; **unbounded Yosys SAT** over all $2^{32}$ words (`0.72 s` via GF(2) linearity) + `yosys-smtbmc` BMC (`mbist` depth 25, `ctrl` depth 20) |
 
 ## Mutation Suite (`scripts/mutate.py`, `12 / 12` Killed)
+
+The runner checks each unmodified bench first. A kill requires a `FAIL:` line and a completed bench summary. A compiler error, missing summary or unexplained simulator failure stops the run without awarding a kill.
 
 | Mutant | Target | Fault Modeled |
 | --- | --- | --- |
@@ -32,6 +34,17 @@ MemShield uses a **7-layer verification pyramid** combining exhaustive simulatio
 | `mbist_drop_bg_pattern` | `memshield_mbist.sv` | Collapses `bg_sel=01` back to solid `0` |
 
 ## Formal Invariants (`formal/ctrl_bmc.ys` & `formal/mbist_bmc.ys`)
+
+Run `make formal` from the repository root. With Yosys 0.52, directly exporting the clocked `$check` cells after `prep` yielded zero assertions and zero assumptions in both SMT models. The solver reported success even though it had no properties to check. The four combinational SECDED SAT proofs use a separate path.
+
+Both single-clock harnesses now use `async2sync` to lower the checks before `write_smt2`. The scripts fail if either assertions or assumptions are absent. Inspect the generated models with `grep -c '^; yosys-smt2-assert ' build/*_formal.smt2` and the corresponding `yosys-smt2-assume` query.
+
+| Harness | Assertions / assumptions (Yosys 0.52) | BMC with Z3 4.13.3 | Negative control in a temporary RTL copy |
+| --- | ---: | --- | --- |
+| MBIST | 8 / 2 | PASS, depth 25 | `mbist_drop_bg_pattern` fails at step 3 |
+| Controller | 18 / 1 | PASS, depth 20 | `ue_allows_writeback` fails at step 4 |
+
+The ASIC toolchain's Yosys 0.72 export preserved the same assertion and assumption counts. The following properties are bounded by the indicated depths. The longer simulation exercises saturation states that cannot be reached from reset within these bounds.
 
 1. Legal FSM state encoding (`state_q <= ST_MBIST`, `mbist` legal transitions).
 2. Strict single-port SRAM mutual exclusion (host, scrubber, and MBIST never collide).
@@ -51,6 +64,6 @@ MemShield uses a **7-layer verification pyramid** combining exhaustive simulatio
 | `tb_memshield_cov.cpp` | **1-cycle back-to-back `mbist_start` race:** writing `mbist_start \| clr_alerts` on the single exit cycle (`state_q == ST_MBIST && !mbist_busy`) cleared `done` while silently dropping `start` | Permitted `cmd_mbist_start` on `(state_q == ST_MBIST) && !mbist_busy` in `memshield_ctrl.sv` |
 | Vivado `build_pynq_axi_overlay.tcl` | Missing `processing_system7` `DDR`/`FIXED_IO` automation produced `100` `Netlist 29-160` critical warnings; default strategy missed `100 MHz` by `-13 ps` | Added external `DDR`/`FIXED_IO` automation, `Performance_ExplorePostRoutePhysOpt`, and pre-registered read-path fault-match/mask registers in `memshield_ctrl.sv` |
 
-## Remaining Uncovered Points (18 / 677 in `build/cov_annotate/`)
+## Verilator coverage by build
 
-The `18` unhit Verilator points (`2.66%`) consist solely of defensive `default:` FSM/CSR recovery arms (unreachable without radiation-induced state upset), `0xFFFF` saturation branches inside rare `ST_SCRUB_WAIT` error paths, and `sram_ff` reset edge annotations — zero functional feature gaps.
+The original report recorded `659/677` points (`97.0%` as printed, 18 unhit). [CI on `a97c43e`](https://github.com/shiventaparia/MemShield/actions/runs/52590428998) and local runs of the baseline and review branch with Verilator 5.032 report `579/624` (`92.00%` as printed, 45 unhit). Both local runs passed `108/108` checks over `264,168` cycles. A separate `make coverage` run with the ASIC toolchain’s Verilator 5.054 also passed all 108 checks and gave separate line (73/77), branch (102/114), expression (261/293) and toggle (2,788/3,440) counts. Compare counts with the same tool version and flags. Run `make coverage` to inspect the annotations in `build/cov_annotate/`.

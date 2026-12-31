@@ -69,9 +69,9 @@ root = "builds"
 timeout_seconds = 3600.0
 
 [librelane]
-# Cap CTS root fanout below sg13g2_stdcell default_max_fanout (8).
-# 16 * sg13g2_buf_8 pinA_cap = 0.135 pF, so 0.06 pF forces an intermediate split
-# instead of collapsing all 16 Level-4 branches onto clkbuf_0_clk.
+# Split long H-tree paths before all 16 branches reach the root. Spacing is
+# in micrometres. CTS_MAX_CAP only sets the characterization range (pF).
+CTS_DISTANCE_BETWEEN_BUFFERS = 180
 CTS_SINK_CLUSTERING_SIZE = 8
 CTS_SINK_CLUSTERING_MAX_DIAMETER = 80
 CTS_MAX_CAP = 0.06

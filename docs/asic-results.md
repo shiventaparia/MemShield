@@ -1,14 +1,43 @@
 # MemShield — IHP SG13G2 RTL-to-GDS Results (`chipflow` / LibreLane)
 
-Measured from GitHub Actions runs [`52586739903`](https://github.com/shiventaparia/MemShield/actions/runs/52586739903) (commit `894517c`, build `run-20261229T183437.845552Z-ae007d3c0945`) and prior baseline [`52559496215`](https://github.com/shiventaparia/MemShield/actions/runs/52559496215) (commit `c198b77`), targeting open **IHP SG13G2 (`sg13g2_stdcell`)** via **LibreLane v3.0.19** (`pdk @ c4b8b4e5e7a0`, `chipflow 0.2.0.dev4`).
+The archived baselines come from GitHub Actions runs [`52586739903`](https://github.com/shiventaparia/MemShield/actions/runs/52586739903) (commit `894517c`, build `run-20261229T183437.845552Z-ae007d3c0945`) and prior baseline [`52559496215`](https://github.com/shiventaparia/MemShield/actions/runs/52559496215) (commit `c198b77`), targeting open **IHP SG13G2 (`sg13g2_stdcell`)** via **LibreLane v3.0.19** (`pdk @ c4b8b4e5e7a0`, `chipflow 0.2.0.dev4`).
 
 > **`signoff_ready: false`** — consistent with `chipflow`'s development contract. OpenRCX parasitics use the PDK rules without independent correlation, Icarus ignores SDF `TIMINGCHECK` entries (STA covers setup/hold), and no foundry submission bundle is produced.
+
+## Clock tree comparison
+
+**24 of 24 required checks passed** in the [local chipflow build](reports/sg13g2-15eb45d.json). The command returned exit code 0. KLayout reported zero markers across 173 categories, Magic reported zero errors and Netgen matched the circuits uniquely. Layout XOR, antenna and power connectivity checks passed. OpenRCX extracted all 8,543 routed nets. OpenSTA reported zero setup, hold, slew, capacitance and fanout violations at each corner.
+
+All eight chipflow cases passed on RTL and in each of four routed runs. The SDF probe recorded the earliest output changes at 0 ps (no delays), 524 ps (min), 764 ps (typ) and 1,203 ps (max). Icarus ignored 1,069 timing checks, so the setup and hold results come from STA.
+
+The isolated Linux build `run-20261230T221909.733442Z-16a2ac89d7a8` used the [inputs at `15eb45d`](https://github.com/shiventaparia/MemShield/tree/15eb45d), matching the RTL at `894517c`. Both builds use [chipflow `dc25931`](https://github.com/noslacklabs/tapeout-automation/tree/dc25931050432543ca2094a08e32d20db60f7f99), OpenROAD 26Q4 and OpenSTA 3.1.0. The workflow pins this version because upstream renamed the command to `chipauto`.
+
+| Metric | `894517c` archived route | `15eb45d` local route |
+| --- | ---: | ---: |
+| Required checks passed | 23/24 | **24/24** |
+| Clock sinks / leaf buffers | 1,069 / 142 | 1,069 / 142 |
+| CTS buffers | 191 | 195 |
+| Direct loads on `clkbuf_0_clk/X` (limit 8) | **16** | **4** |
+| Largest load count across CTS buffer outputs | 16 | 8 |
+| Fanout violations, fast / typical / slow | 1 / 1 / 1 | **0 / 0 / 0** |
+| Fast setup / hold (ns) | +11.4320 / +0.1076 | +11.4417 / +0.1074 |
+| Typical setup / hold (ns) | +9.7025 / +0.2877 | +9.8196 / +0.2874 |
+| Slow setup / hold (ns) | +6.0612 / +0.4138 | +6.2645 / +0.3792 |
+| Logic / FF / buffer cells | 8,534 | 8,538 |
+| Total wire length (µm) | 332,979 | 333,067 |
+| Estimated power at 50 MHz (mW) | 5.491 | 5.512 |
+
+The one physical configuration change is `CTS_DISTANCE_BETWEEN_BUFFERS = 180` µm. LibreLane passes `-distance_between_buffers 180.0` to OpenROAD. The routed root now drives four `sg13g2_buf_8` instances at level 2. Each drives four level-4 branches. The change adds about 0.4% estimated power and reduces slow-corner hold slack by 0.035 ns. All three hold slacks stay positive. Spacing is a physical tuning parameter, so rerun the fanout checks after any floorplan, tool or RTL change.
+
+**Baseline replay.** OpenSTA reread the final netlist, nominal SPEF and configuration SDC from [artifact `18171789641`](https://github.com/shiventaparia/MemShield/actions/runs/52586739903/artifacts/18171789641). The three `summary.txt` and three `limits.rpt` files matched the archive byte for byte. The generated input SDC for both routes has SHA-256 `7bd296fb1190bb6944ffc345041d1adfe7671a3afc613ecd4212689cc328fdd3`. No design constraints, Liberty limits or checkers changed.
+
+## Archived layout at `894517c`
 
 ![Routed IHP SG13G2 GDSII layout of MemShield](assets/memshield_gds.png)
 
 ## Revision Comparison (`c198b77` vs `894517c`, IHP SG13G2 @ `20.0 ns / 50 MHz`)
 
-| Metric | `c198b77` (`52559496215`) | **`894517c` (`52586739903`, current `HEAD`)** | Delta |
+| Metric | `c198b77` (`52559496215`) | **`894517c` (`52586739903`)** | Delta |
 | --- | ---: | ---: | ---: |
 | Die area | `244,092 µm²` | **`251,791 µm²`** | `+3.15%` |
 | Core area | `223,398 µm²` | **`230,890 µm²`** | `+3.35%` |
@@ -47,7 +76,7 @@ Measured from GitHub Actions runs [`52586739903`](https://github.com/shiventapar
 | `prim_secded_39_32_dec` | `236` | `127` XOR, `68` OR, `40` NOT, `1` AND |
 | `memshield_top` (`DEPTH=16`) | `7,404` | `624` SRAM storage FFs + `397` ctrl/MBIST/scrub/rdata FFs (`1,021` FFs pre-CTS) |
 
-## Three-Corner Static Timing (`chipflow` OpenSTA, `20.0 ns` / `50 MHz`)
+## Three-Corner Static Timing (`c198b77`, `chipflow` OpenSTA, `20.0 ns` / `50 MHz`)
 
 Constraints: `period_ns = 20.0`, `clock_transition_ns = 0.15`, `clock_uncertainty_ns = 0.25`, input delay `1.0–4.0 ns` (`0.2 ns` transition), output delay `1.0–4.0 ns` (`6 fF` load). Parasitics: raw OpenRCX `nom` SPEF (`8,347 / 8,347` routed nets extracted) evaluated across fast/typ/slow Liberty corners.
 
@@ -59,7 +88,7 @@ Constraints: `period_ns = 20.0`, `clock_transition_ns = 0.15`, `clock_uncertaint
 
 All six worst setup/hold slacks agree with LibreLane's internal OpenSTA within `10 ps` (`timing_crosscheck: PASS`).
 
-## Verification Verdict (`23 / 24` Required Checks Passed)
+## Verification Verdict for `c198b77` (`23 / 24` Required Checks Passed)
 
 | Check | Status | Details |
 | --- | --- | --- |
@@ -78,7 +107,7 @@ All six worst setup/hold slacks agree with LibreLane's internal OpenSTA within `
 | `timing_limits` | **FAIL** | Single violation across all 8,347 nets — see root-cause note below |
 | `parasitic_validation` *(informational)* | MANUAL | Raw PDK OpenRCX rules; no independent correlation |
 
-## Open Item: Root Cause of Single `timing_limits` Violation
+## Archived `timing_limits` violation
 
 From `stages/signoff/*/limits.rpt`:
 
@@ -90,24 +119,32 @@ Pin                                   Limit Fanout  Slack
 clkbuf_0_clk/X                            8     16     -8 (VIOLATED)
 ```
 
-Every non-root clock net, every signal net, every max-slew limit, and every max-capacitance limit passes cleanly (`0` violations). The lone violation occurs because:
+The `sg13g2_stdcell` Liberty default is eight loads. With `CTS_MAX_CAP` at either 0.15 or 0.06 pF, both earlier builds left 16 branches directly on the root. The 1,027 sinks and 134 leaf buffers in the original analysis describe `c198b77`. The `894517c` build has 1,069 sinks and 142 leaf buffers.
 
-1. `sg13g2_stdcell` sets `default_max_fanout : 8` in Liberty.
-2. With `1,027` flip-flops clustered in groups of `8` (`134` leaf buffers), OpenROAD `26Q4`'s `HTreeBuilder` / `LevelBuffering` selects `sg13g2_buf_16` as `clkbuf_0_clk` and collapses H-tree levels 1–3, attaching all `16` `clkbuf_4_*` (`sg13g2_buf_8`) buffers directly to `clkbuf_0_clk/X`.
-3. `OpenROAD` `ClockDelayModel::maxLoad` evaluates Liberty `max_capacitance` (`4.8 pF` for `sg13g2_buf_16`) rather than `default_max_fanout` (or `CTS_MAX_CAP`), so `16 × 0.00842 pF = 0.135 pF` stays far below `4.8 pF` and level buffering leaves fanout `16` unsplit.
+In [LibreLane 3.0.19](https://github.com/librelane/librelane/blob/3.0.19/librelane/scripts/openroad/cts.tcl), `CTS_MAX_CAP` controls clock-buffer characterization. It does not impose a branch count. The archived `sg13g2_buf_16` root drove 16 `sg13g2_buf_8` inputs with about 0.137 pF aggregate pin capacitance at the typical corner (16 × 0.00856578 pF), well below its 4.8 pF Liberty capacitance limit, while exceeding the separate fanout limit.
 
 ## Reproducibility
 
 ```sh
-# With chipflow (noslacklabs/tapeout-automation) installed:
+# Run from the MemShield root with Nix and flakes available.
+git clone --no-checkout https://github.com/noslacklabs/tapeout-automation.git .chipflow
+git -C .chipflow checkout --detach dc25931050432543ca2094a08e32d20db60f7f99
+.chipflow/scripts/setup-open-toolchain.sh "$PWD/../chipflow-open"
+. "$PWD/../chipflow-open/env.sh"
 chipflow build chip.toml --json > build_chipflow.json
 chipflow report . --format html --out chipflow_report.html
 ```
 
-Or run the workflow [`.github/workflows/asic-chipflow.yml`](../.github/workflows/asic-chipflow.yml) via GitHub Actions `workflow_dispatch`.
+Inspect `build_chipflow.json`, the build's `result.json` and `stages/signoff/*/summary.txt`. Each completed corner must have `done 1` and zero `fanout_vio`, `slew_vio`, `cap_vio`, `setup_vio` and `hold_vio`. The final `nl/memshield_top.nl.v` shows which buffers connect directly to `clknet_0_clk`.
+
+Alternatively, run the workflow [`.github/workflows/asic-chipflow.yml`](../.github/workflows/asic-chipflow.yml) via GitHub Actions `workflow_dispatch`.
+
+## Scope of the development checks
+
+The archived and revised LibreLane final warning summaries match. Global placement reports the high-fanout clock **before CTS**. The flow also flags unsupported LEF58 enclosure syntax, a missing critical disconnected-pin metric and an unset long-wire threshold. It warns about clock-wire repair length, a deprecated RCX option, the absence of a macro grid target and missing voltage-source locations for IR drop. These warnings remain visible in the logs. The required chipflow checks do not establish foundry qualification.
 
 ## Known Signoff Blockers (`chipflow`)
 
 - `parasitic_validation`: OpenRCX extraction rules are the PDK's; no independent silicon or field-solver correlation.
-- `simulation`: Icarus ignores SDF `TIMINGCHECK` entries (`1,027` ignored); setup and hold are covered by static timing only.
+- `simulation`: Icarus ignores SDF `TIMINGCHECK` entries (`1,027` at `c198b77`, `1,069` at `894517c`); setup and hold are covered by static timing only.
 - `development mode`: macro-only flow (no pad ring, SRAM hard macro, submission bundle, or foundry precheck).
