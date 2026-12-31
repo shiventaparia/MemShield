@@ -12,7 +12,7 @@ MemShield uses a **7-layer verification pyramid** combining exhaustive simulatio
 | 4. System / Bus / Board RTL | `memshield_sys_tb`, `memshield_axil_tb`, `memshield_pynq_tb`, `memshield_chipflow_tb` | **PASS (46/46)** | `20/20` full controller, `12/12` AXI4-Lite 4 KiB BRAM (`AW`/`W` orderings, `OKAY` on UE), `6/6` PYNQ-Z2 PL core, `8/8` `chipflow` RTL & post-route SDF |
 | 5. Verilator Code Coverage | `tb/verilator/tb_memshield_cov.cpp` (`make coverage`) | **PASS (5.032, `579/624` points)** | `108/108` checks across `264,168` cycles; exercises all 6 FSM states, all 16 CSRs, all 4 injector modes (incl. `inj_bit >= 39`), all 4 MBIST backgrounds, abort, scrubber clamp, and **real `0xFFFF` saturation** of `ce_cnt`, `ue_cnt`, and `inj_cnt` |
 | 6. Mutation Testing | `scripts/mutate.py` (`make mutate`) | **PASS (`12/12` killed)** | Injects realistic single-line RTL bugs across `ctrl`, `mbist`, and `scrubber`; `0` survivors |
-| 7. Cocotb + Formal Proofs | `tb/cocotb/test_memshield.py` + `formal/*.ys` | **PASS (`6` tests + `4` SAT + `2` BMC)** | Randomized scoreboard under active scrubbing, exhaustive 39/741, read disturb, all 4 MBIST backgrounds & abort; **unbounded Yosys SAT** over all $2^{32}$ words (`0.72 s` via GF(2) linearity) + `yosys-smtbmc` BMC (`mbist` depth 25, `ctrl` depth 20) |
+| 7. Cocotb + Formal Proofs | `tb/cocotb/test_memshield.py` + `formal/*.ys` | **PASS (`6` tests + `4` SAT + `3` BMC)** | Randomized scoreboard under active scrubbing, exhaustive 39/741, read disturb, all 4 MBIST backgrounds & abort; **unbounded Yosys SAT** over all $2^{32}$ words (`0.72 s` via GF(2) linearity) + `yosys-smtbmc` BMC (`mbist` depth 25, `ctrl` depth 20, AXI depth 12) |
 
 ## Mutation Suite (`scripts/mutate.py`, `12 / 12` Killed)
 
@@ -54,6 +54,14 @@ The ASIC toolchain's Yosys 0.72 export preserved the same assertion and assumpti
 6. Write-back path never re-applies the one-shot write injector.
 7. Sticky `ce_alert` / `ue_alert` only clear on explicit `clr_alerts` or reset.
 8. **Pipeline equivalence:** pre-registered `sa_addr_hit_q`, `inj_rd_match_q`, and `inj_bit_valid_q` exactly match live combinational comparisons during `ST_HOST_RD_WAIT` and `ST_SCRUB_WAIT`.
+
+## AXI4-Lite safety and reachability
+
+`make formal-axil` runs [the scoreboard](../formal/axil_properties.svh) on the 16-bit PYNQ port and actual controller. It independently tracks AW, W and AR handshakes, checks the translated request index and data, prevents duplicate or unauthorized transfers, and checks response codes and stability under backpressure. Only the initial reset is assumed. Later reset, channel ordering, payloads and response readiness are unconstrained.
+
+The concrete 1,024-word SMT memory timed out during cover search at 90 seconds. [The harness](../formal/axil_bmc.ys) instead allows every possible SRAM read value on every cycle. That includes the concrete memory's responses. The proof concerns bus safety through 12 steps, with no claim about eventual progress, stored contents or unbounded execution. [Overlay simulation](pynq-z2.md#overlay-regression) exercises the full memory.
+
+With Yosys 0.52 and Z3 4.13.3, all 17 assertions passed with one reset assumption. The solver reached all four covers by step 8, including stalled concurrent read and write responses, a rejected `0x1040` write, a rejected `0x2000` read and an acknowledged zero-strobe write. Four independent negative controls in temporary RTL copies failed as expected. Ignoring strobes, bypassing the write decoder or using live WDATA failed at step 3. Bypassing the read decoder failed at step 4. These checks are separate from the 12 core mutants above.
 
 ## Real Bugs Caught & Fixed During Verification
 

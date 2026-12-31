@@ -59,14 +59,16 @@ class MemShield:
         self.data_bits = (cfg >> 16) & 0xFF
         self.ecc_bits = (cfg >> 24) & 0xFF
 
-    def write_word(self, word_idx: int, value: int) -> None:
+    def _check_word(self, word_idx: int) -> None:
         if not 0 <= word_idx < self.depth:
             raise ValueError(f"word_idx {word_idx} out of range [0, {self.depth})")
+
+    def write_word(self, word_idx: int, value: int) -> None:
+        self._check_word(word_idx)
         self.mmio.write(word_idx * 4, value & 0xFFFFFFFF)
 
     def read_word(self, word_idx: int) -> int:
-        if not 0 <= word_idx < self.depth:
-            raise ValueError(f"word_idx {word_idx} out of range [0, {self.depth})")
+        self._check_word(word_idx)
         return int(self.mmio.read(word_idx * 4)) & 0xFFFFFFFF
 
     def clear(self, demand_scrub: bool = True, scrub_en: bool = False) -> None:
@@ -77,6 +79,7 @@ class MemShield:
         self.mmio.write(CSR_INJ_CTRL, 0)
 
     def arm_xor_inject(self, word_idx: int, mask_39b: int, read_path: bool = False, match_addr: bool = True) -> None:
+        self._check_word(word_idx)
         self.mmio.write(CSR_INJ_MASK_LO, mask_39b & 0xFFFFFFFF)
         self.mmio.write(CSR_INJ_MASK_HI, (mask_39b >> 32) & 0x7F)
         mode = INJ_RD_ONCE if read_path else INJ_WR_ONCE
@@ -84,6 +87,7 @@ class MemShield:
         self.mmio.write(CSR_INJ_CTRL, ctrl)
 
     def arm_stuck_at(self, word_idx: int, bit_idx: int, stuck_val: int) -> None:
+        self._check_word(word_idx)
         if not 0 <= bit_idx < 39:
             raise ValueError("bit_idx must be in [0, 38]")
         ctrl = INJ_STUCK_AT | (1 << 3) | ((word_idx & 0xFFFF) << 8) | ((bit_idx & 0x3F) << 24) | ((stuck_val & 1) << 30)
@@ -133,6 +137,7 @@ class MemShield:
 
     def verify_all_39_741(self, word_idx: int = 0, pattern: int = 0xCAFE_BABE) -> dict[str, int]:
         """Inject all 39 single-bit and all 741 double-bit faults on real PYNQ-Z2 BRAM."""
+        self._check_word(word_idx)
         self.clear(demand_scrub=True, scrub_en=False)
         single_ok = 0
         for b in range(39):
@@ -173,24 +178,30 @@ class MemShield:
             "ecc_bits": self.ecc_bits,
         }
 
-        # 1. Clean BRAM full-array walking pattern check
+        # 1. Fill before reading back so address aliasing cannot pass a spot check.
+        if (self.depth, self.data_bits, self.ecc_bits) != (1024, 32, 7):
+            raise ValueError(f"Unexpected PYNQ geometry: {report['identity']}")
         self.disarm_injector()
         self.clear(demand_scrub=True, scrub_en=False)
-        for addr in (0, 1, 9, 255, 512, 1022, self.depth - 1):
-            pat = (0xA5A5_5A5A ^ (addr * 0x0101_0001)) & 0xFFFFFFFF
+        patterns = [(0xA5A5_5A5A ^ (addr * 0x0101_0001)) & 0xFFFFFFFF
+                    for addr in range(self.depth)]
+        for addr, pat in enumerate(patterns):
             self.write_word(addr, pat)
+        for addr, pat in enumerate(patterns):
             got = self.read_word(addr)
             if got != pat:
                 raise AssertionError(f"BRAM R/W mismatch @{addr}: {got:#x} != {pat:#x}")
         st0 = self.status()
-        assert st0["ce_cnt"] == 0 and st0["ue_cnt"] == 0
+        if st0["ce_cnt"] or st0["ue_cnt"]:
+            raise AssertionError(f"Unexpected ECC event after full-array write: {st0}")
+        report["checks"]["bram_words_verified"] = self.depth
         report["checks"]["bram_rw_clean"] = "PASS"
 
         # 2. Exhaustive 39 single-bit + 741 double-bit ECC matrix on live BRAM
         ecc = self.verify_all_39_741(word_idx=9, pattern=0xCAFE_BABE)
-        assert ecc["single_ok"] == 39 and ecc["single_ce_cnt"] == 39
-        assert ecc["single_scrub_fix_cnt"] == 39
-        assert ecc["double_ue_cnt"] == 741 and ecc["double_ce_cnt"] == 0
+        if not (ecc["single_ok"] == ecc["single_ce_cnt"] == ecc["single_scrub_fix_cnt"] == 39
+                and ecc["double_ue_cnt"] == 741 and ecc["double_ce_cnt"] == 0):
+            raise AssertionError(f"Unexpected ECC injection totals: {ecc}")
         report["checks"]["ecc_39_741"] = ecc
 
         # 3. Verify UE non-writeback (re-reading UE word increments ue_cnt again)
@@ -200,25 +211,36 @@ class MemShield:
         _ = self.read_word(9)
         _ = self.read_word(9)
         st_ue = self.status()
-        assert st_ue["ue_cnt"] == 2 and st_ue["ce_cnt"] == 0 and st_ue["ue_alert"] == 1
+        if not (st_ue["ue_cnt"] == 2 and st_ue["ce_cnt"] == 0 and st_ue["ue_alert"] == 1):
+            raise AssertionError(f"Unexpected UE reread status: {st_ue}")
         report["checks"]["ue_non_writeback"] = "PASS"
 
         # 4. Silent ECC parity-bit flip repaired strictly by autonomous background scrub
         self.disarm_injector()
+        # Clearing the counters does not repair word 9. A later scan would
+        # rediscover its UE and could overwrite LAST_ERR before the PS polls.
+        self.write_word(9, 0x1234_5678)
         self.clear(demand_scrub=False, scrub_en=False)
         self.arm_xor_inject(12, 1 << 36)
         self.write_word(12, 0x55AA_1234)
-        self.mmio.write(CSR_SCRUB_INTERVAL, 1)
-        self.mmio.write(CSR_CTRL, (1 << 3) | (1 << 0))  # scrub_once=1, scrub_en=1
+        self.mmio.write(CSR_CTRL, 1 << 3)  # one complete scan, no periodic restart
         t0 = time.monotonic()
         while time.monotonic() - t0 < 1.0:
             if self.status()["scrub_pass_cnt"] >= 1:
                 break
+        else:
+            raise TimeoutError("Background scrub timed out")
+        # A read of an unrepaired word would add another CE even if the data
+        # looked correct. Check counters after readback with demand scrub off.
+        got = self.read_word(12)
         st_sc = self.status()
-        assert st_sc["scrub_pass_cnt"] >= 1 and st_sc["scrub_fix_cnt"] >= 1
-        assert st_sc["last_from_scrub"] == 1 and st_sc["last_err_addr"] == 12
-        assert self.read_word(12) == 0x55AA_1234
-        self.mmio.write(CSR_CTRL, 0x02)  # stop periodic scrub, re-enable demand scrub
+        if not (got == 0x55AA_1234 and st_sc["scrub_pass_cnt"] == 1
+                and st_sc["scrub_fix_cnt"] == st_sc["ce_cnt"] == 1
+                and st_sc["ue_cnt"] == 0 and st_sc["last_from_scrub"] == 1
+                and st_sc["last_err_addr"] == 12):
+            raise AssertionError(f"Unexpected scrub result: {got:#x}, {st_sc}")
+        report["checks"]["scrub_status"] = st_sc
+        self.mmio.write(CSR_CTRL, 0x02)  # re-enable demand scrub
         report["checks"]["background_scrub_ecc_bit36"] = "PASS"
 
         # 5. March C- across all 4 data backgrounds (clean)
@@ -227,7 +249,8 @@ class MemShield:
             t_s = time.perf_counter()
             res = self.run_mbist(bg_sel=bg)
             dt_ms = (time.perf_counter() - t_s) * 1e3
-            assert res["pass"] == 1
+            if res["pass"] != 1:
+                raise AssertionError(f"Clean MBIST failed for background {bg}: {res}")
             mbist_bg[f"bg{bg}"] = {"pass": 1, "wall_ms": round(dt_ms, 3)}
         report["checks"]["mbist_4bg_clean"] = mbist_bg
 
@@ -241,7 +264,8 @@ class MemShield:
         for label, w, b, v in sa_cases:
             self.arm_stuck_at(w, b, v)
             r = self.run_mbist(bg_sel=0)
-            assert r["pass"] == 0 and r["fail_addr"] == w and r["fail_mask"] == (1 << b)
+            if not (r["pass"] == 0 and r["fail_addr"] == w and r["fail_mask"] == (1 << b)):
+                raise AssertionError(f"Unexpected MBIST signature for {label}: {r}")
             sa_res[label] = {"fail_addr": r["fail_addr"], "fail_elem": r["fail_elem"], "fail_mask": hex(r["fail_mask"])}
         self.disarm_injector()
         report["checks"]["mbist_stuck_at"] = sa_res
