@@ -15,7 +15,7 @@ RTL_PYNQ := $(RTL_BRAM) fpga/memshield_pynq_core.sv
 
 SMT_SOLVER ?= z3
 
-.PHONY: all test ref secded mbist sys axil pynq chipflow-rtl formal lint coverage mutate reliability synth cocotb vcd clean
+.PHONY: all test ref secded mbist sys axil overlay pynq chipflow-rtl formal formal-axil lint coverage mutate reliability synth synth-xc7 cocotb vcd clean
 
 all: ref secded mbist sys chipflow-rtl formal lint synth
 
@@ -48,9 +48,13 @@ chipflow-rtl: build
 	iverilog -g2012 -o build/memshield_chipflow.vvp $(RTL_TOP) tb/memshield_chipflow_tb.sv
 	vvp build/memshield_chipflow.vvp
 
-axil: build
+axil: build overlay
 	iverilog -g2012 -o build/memshield_axil.vvp $(RTL_AXIL) tb/memshield_axil_tb.sv
 	vvp build/memshield_axil.vvp
+
+overlay: build
+	iverilog -g2012 -s overlay_tb -o build/overlay.vvp $(RTL_AXIL) fpga/memshield_axil_bd.v tb/overlay_tb.sv
+	PYTHONPATH=pynq timeout 120 python3 tb/overlay.py
 
 pynq: build
 	iverilog -g2012 -o build/memshield_pynq.vvp $(RTL_PYNQ) tb/memshield_pynq_tb.sv
@@ -72,24 +76,38 @@ coverage: build
 	cat build/cov_summary.txt
 
 formal: build
-	@echo "[formal 1/3] secded_proof (Yosys SAT, all 2^32 words x 39 single + 741 double)"
+	@echo "[formal 1/4] secded_proof (Yosys SAT, all 2^32 words x 39 single + 741 double)"
 	timeout 120 yosys -s formal/secded_proof.ys > build/secded_proof.log
 	grep -E "SAT proof|SUCCESS" build/secded_proof.log
-	@echo "[formal 2/3] mbist_formal (yosys-smtbmc, solver=$(SMT_SOLVER), depth=25)"
+	@echo "[formal 2/4] mbist_formal (yosys-smtbmc, solver=$(SMT_SOLVER), depth=25)"
 	yosys -q -s formal/mbist_bmc.ys
 	timeout 120 yosys-smtbmc -s $(SMT_SOLVER) --unroll --noprogress -t 25 build/mbist_formal.smt2
-	@echo "[formal 3/3] ctrl_formal (yosys-smtbmc, solver=$(SMT_SOLVER), depth=20)"
+	@echo "[formal 3/4] ctrl_formal (yosys-smtbmc, solver=$(SMT_SOLVER), depth=20)"
 	yosys -q -s formal/ctrl_bmc.ys
 	timeout 180 yosys-smtbmc -s $(SMT_SOLVER) --unroll --noprogress -t 20 build/ctrl_formal.smt2
+	$(MAKE) formal-axil
+
+formal-axil: build
+	@echo "[formal 4/4] AXI4-Lite scoreboard and covers (solver=$(SMT_SOLVER), depth=12)"
+	yosys -q -s formal/axil_bmc.ys
+	timeout 180 yosys-smtbmc -s $(SMT_SOLVER) --unroll --noprogress -t 12 build/axil_formal.smt2
+	timeout 60 yosys-smtbmc -s $(SMT_SOLVER) --unroll --noprogress -c -t 12 build/axil_formal.smt2
 
 lint:
 	verilator --lint-only -Wall --top-module memshield_top $(RTL_TOP)
 	verilator --lint-only -Wall --top-module memshield_axil $(RTL_AXIL)
 	verilator --lint-only -Wall --top-module memshield_pynq_core $(RTL_PYNQ)
 
-synth: build
+synth: build synth-xc7
 	yosys -q -s scripts/synth_generic.ys
 	cat build/synth_top_stat.txt
+
+synth-xc7: build
+	yosys -q -p "read_verilog -sv $(RTL_AXIL) fpga/memshield_axil_bd.v; \
+		synth_xilinx -family xc7 -noiopad -top memshield_axil_bd; \
+		check -assert; select -assert-any t:RAMB18E1 t:RAMB36E1; \
+		tee -o build/synth_xc7_stat.txt stat -tech xilinx"
+	cat build/synth_xc7_stat.txt
 
 cocotb:
 	$(MAKE) -C tb/cocotb

@@ -44,6 +44,8 @@ CI workflow [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs on every
 | March C− fault matrix (`mbist_faults_tb`) | **PASS (19/19)** | SAF0/SAF1 (data + ECC), TF↑/TF↓, inter-word CFin/CFid (both directions, rise & fall), AF aliasing, plus intra-word CFid solid-bg masking (`bg=00`) and complementary-bg detection (`bg=01`/`10`) |
 | `chipflow` RTL / SDF bench (`memshield_chipflow_tb`) | **PASS (8/8)** | Passes on RTL and all 4 routed gate-level runs (`nodelay`, `sdf-min`, `sdf-typ`, `sdf-max`) |
 | AXI4-Lite 4 KiB BRAM (`memshield_axil_tb`) | **PASS (12/12)** | Simultaneous / `AW`-then-`W` / `W`-then-`AW`, CE heal, UE `OKAY` response + `irq_ue`, 1,024-word March C− pass & stuck-at catch |
+| [PYNQ driver on RTL](docs/pynq-z2.md#overlay-regression) (`make overlay`) | **PASS** | All 65,536 offsets, write strobes and response stalls, then the notebook routine on the 1,024-word BRAM model |
+| AXI scoreboard (`make formal-axil`) | **PASS** | 17 assertions to depth 12 and 4 reachable covers with arbitrary SRAM read data |
 | PYNQ-Z2 PL core (`memshield_pynq_tb`) | **PASS (6/6)** | Auto-boot 1,024-word March C−, `SW=00/01/10/11` fault demos, RGB LED health telemetry, `BTN3` disarm & scrub |
 | Verilator code coverage (`make coverage`) | **PASS (5.032)** | `579/624` points ([CI run](https://github.com/shiventaparia/MemShield/actions/runs/52590428998)), `108/108` checks across `264,168` cycles incl. real `0xFFFF` saturation of `ce_cnt`, `ue_cnt`, and `inj_cnt` |
 | Mutation suite (`scripts/mutate.py`) | **PASS (`12/12`)** | Kills `12/12` injected single-line bugs across `ctrl`, `mbist`, and `scrubber` (`0` survivors) |
@@ -53,6 +55,8 @@ CI workflow [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs on every
 | Verilator lint (`-Wall`) | **PASS** | `0` warnings, `0` errors across `memshield_top`, `memshield_axil`, and `memshield_pynq_core` |
 
 ## PYNQ-Z2 FPGA Results (`xc7z020clg400-1`, Vivado 2022.2)
+
+**Build scope.** The Vivado measurements below predate the AXI address and strobe checks. [New simulation and XC7 mapping results](docs/pynq-z2.md#overlay-regression) cover the revised RTL. Rebuilding and routing the overlay in Vivado and testing on a physical board remain pending.
 
 Complete board pinout, switch/button/RGB LED demo guide, Python MMIO driver ([`pynq/memshield_pynq.py`](pynq/memshield_pynq.py)), Jupyter notebook ([`pynq/MemShield_Demo.ipynb`](pynq/MemShield_Demo.ipynb)), and Jan 7 bring-up checklist ([docs/bringup-jan7.md](docs/bringup-jan7.md)) are in [docs/pynq-z2.md](docs/pynq-z2.md).
 

@@ -54,7 +54,7 @@ jobs:
       - name: Cocotb full-controller verification suite
         run: make cocotb
 
-      - name: Formal proofs (SECDED unbounded + MBIST & controller BMC)
+      - name: Formal proofs (SECDED unbounded + MBIST, controller and AXI BMC)
         run: |
           if command -v yices-smt2 >/dev/null 2>&1; then
             make formal SMT_SOLVER=yices
@@ -65,7 +65,7 @@ jobs:
       - name: Verilator lint (-Wall)
         run: make lint
 
-      - name: Generic Yosys synthesis
+      - name: Generic and Xilinx 7-series Yosys synthesis
         run: make synth
 
       - name: Upload verification & synthesis summaries
@@ -76,6 +76,8 @@ jobs:
           path: |
             build/secded_ref.json
             build/synth_top_stat.txt
+            build/synth_xc7_stat.txt
+            build/overlay_sim.json
             build/cov_summary.txt
             build/reliability_pynq.json
             tb/cocotb/results.xml
