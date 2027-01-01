@@ -42,9 +42,19 @@ CSR_RAW_ECC_LAST = CSR_BASE + 0x3C
 
 # Extended CSR bank 1 (0x1080..0x10BC; gap 0x1040..0x107C stays UNMAPPED / SLVERR)
 CSR_EXT_BASE = 0x1080
+CSR_BISR_CTRL = CSR_EXT_BASE + 0x00
+CSR_BISR_STATUS = CSR_EXT_BASE + 0x04
+CSR_BISR_ENTRY = CSR_EXT_BASE + 0x08
+CSR_BISR_CAPS = CSR_EXT_BASE + 0x0C
+CSR_MBIST_CTRL_EXT = CSR_EXT_BASE + 0x10
 CSR_MBIST_STAT_EXT = CSR_EXT_BASE + 0x14
 CSR_MBIST_MARCH_CYC = CSR_EXT_BASE + 0x18
 CSR_MBIST_INIT_CYC = CSR_EXT_BASE + 0x1C
+CSR_SCRUB_CTRL_EXT = CSR_EXT_BASE + 0x20
+CSR_SCRUB_STAT_EXT = CSR_EXT_BASE + 0x24
+CSR_SCRUB_ERR_TRACK = CSR_EXT_BASE + 0x28
+CSR_IRQ_MASK = CSR_EXT_BASE + 0x2C
+CSR_SCRUB_DEFER_MAX = CSR_EXT_BASE + 0x34
 CSR_VERSION_EXT = CSR_EXT_BASE + 0x3C
 
 INJ_OFF = 0
@@ -138,6 +148,10 @@ class MemShield:
             "mbist_bg_last_done": (st >> 17) & 7,
             "mbist_seq": (st >> 20) & 0xF,
             "mbist_aborted": (st >> 24) & 1,
+            "bisr_repairable": (st >> 25) & 1,
+            "bisr_unrepairable": (st >> 26) & 1,
+            "bisr_en": (st >> 27) & 1,
+            "bisr_remapped": (st >> 28) & 1,
             "ce_cnt": ec & 0xFFFF,
             "ue_cnt": (ec >> 16) & 0xFFFF,
             "scrub_fix_cnt": sc & 0xFFFF,
@@ -169,15 +183,24 @@ class MemShield:
 
     def run_mbist(self, bg_sel: int | None = None, timeout_s: float = 1.0) -> dict[str, Any]:
         saved_ctrl = self.mmio.read(CSR_CTRL) & 0x183
+        saved_ext = self.mmio.read(CSR_MBIST_CTRL_EXT) & 0xF
         st_before = self.mmio.read(CSR_STATUS)
         if st_before & 1:
             raise RuntimeError("MBIST already busy; refusing overlapping start")
         seq_before = (st_before >> 20) & 0xF
-        expected_bg = ((saved_ctrl >> 7) & 0x3) if bg_sel is None else (bg_sel & 0x3)
         if bg_sel is None:
+            expected_bg = saved_ext & 0x7
             ctrl = CTRL_CMD_ONLY | (1 << 5) | (1 << 4) | (1 << 2)
         else:
-            ctrl = (saved_ctrl & 0x3) | (1 << 5) | (1 << 4) | (1 << 2) | (expected_bg << 7)
+            if not 0 <= bg_sel <= 6:
+                raise ValueError(f"bg_sel must be in [0, 6], got {bg_sel}")
+            expected_bg = bg_sel
+            if bg_sel <= 3:
+                self.mmio.write(CSR_MBIST_CTRL_EXT, bg_sel)
+                ctrl = (saved_ctrl & 0x3) | (1 << 5) | (1 << 4) | (1 << 2) | (bg_sel << 7)
+            else:
+                self.mmio.write(CSR_MBIST_CTRL_EXT, bg_sel)
+                ctrl = CTRL_CMD_ONLY | (1 << 5) | (1 << 4) | (1 << 2)
         started = False
         try:
             self.mmio.write(CSR_CTRL, ctrl)
@@ -197,10 +220,13 @@ class MemShield:
                     info = self.mmio.read(CSR_MBIST_FAIL_INFO)
                     mlo = self.mmio.read(CSR_MBIST_MASK_LO)
                     mhi = self.mmio.read(CSR_MBIST_MASK_HI) & 0x7F
+                    ext = self.mmio.read(CSR_MBIST_STAT_EXT)
                     return {
                         "pass": int(((st >> 2) & 1) == 0),
                         "seq": seq_now,
                         "bg_done": bg_done,
+                        "bg_fail_mask": (ext >> 12) & 0x7F,
+                        "first_fail_bg": (ext >> 19) & 0x7,
                         "march_cyc": self.mmio.read(CSR_MBIST_MARCH_CYC),
                         "init_cyc": self.mmio.read(CSR_MBIST_INIT_CYC),
                         "fail_addr": info & 0xFFFF,
@@ -218,6 +244,209 @@ class MemShield:
                         f"MBIST failed ({exc}) AND recovery failed ({rec_exc})"
                     ) from exc
             raise
+        finally:
+            if bg_sel is not None and bg_sel > 3:
+                self.mmio.write(CSR_MBIST_CTRL_EXT, saved_ext)
+
+    def run_mbist_all_bg(self, timeout_s: float = 2.0) -> dict[str, Any]:
+        """Run sequential 7-background March C- sweep (plus final zero-init recovery)."""
+        saved_ctrl = self.mmio.read(CSR_CTRL) & 0x183
+        saved_ext = self.mmio.read(CSR_MBIST_CTRL_EXT) & 0xF
+        st_before = self.mmio.read(CSR_STATUS)
+        if st_before & 1:
+            raise RuntimeError("MBIST already busy; refusing overlapping start")
+        seq_before = (st_before >> 20) & 0xF
+        started = False
+        try:
+            self.mmio.write(CSR_MBIST_CTRL_EXT, 0x8)  # all_bg_en=1, start bg=0
+            self.mmio.write(CSR_CTRL, CTRL_CMD_ONLY | (1 << 5) | (1 << 4) | (1 << 2))
+            started = True
+            t0 = time.monotonic()
+            while time.monotonic() - t0 < timeout_s:
+                st = self.mmio.read(CSR_STATUS)
+                if (st >> 16) & 1:
+                    raise RuntimeError("Hardware rejected overlapping 7-BG MBIST start")
+                seq_now = (st >> 20) & 0xF
+                if (st & 1) == 0 and ((st >> 1) & 1) == 1 and seq_now != seq_before:
+                    ext = self.mmio.read(CSR_MBIST_STAT_EXT)
+                    info = self.mmio.read(CSR_MBIST_FAIL_INFO)
+                    mlo = self.mmio.read(CSR_MBIST_MASK_LO)
+                    mhi = self.mmio.read(CSR_MBIST_MASK_HI) & 0x7F
+                    return {
+                        "pass": int(((st >> 2) & 1) == 0),
+                        "seq": seq_now,
+                        "bg_all_done": (ext >> 6) & 1,
+                        "bg_fail_mask": (ext >> 12) & 0x7F,
+                        "first_fail_bg": (ext >> 19) & 0x7,
+                        "march_cyc": self.mmio.read(CSR_MBIST_MARCH_CYC),
+                        "init_cyc": self.mmio.read(CSR_MBIST_INIT_CYC),
+                        "fail_addr": info & 0xFFFF,
+                        "fail_elem": (info >> 16) & 0x7,
+                        "fail_cnt": (info >> 20) & 0xFFF,
+                        "fail_mask": mlo | (mhi << 32),
+                    }
+            raise TimeoutError(f"7-BG March C- MBIST timed out after {timeout_s}s")
+        except BaseException as exc:
+            if started:
+                try:
+                    self.recover_mbist(timeout_s=max(timeout_s, 0.1), restore_ctrl=saved_ctrl)
+                except Exception as rec_exc:
+                    raise RuntimeError(
+                        f"7-BG MBIST failed ({exc}) AND recovery failed ({rec_exc})"
+                    ) from exc
+            raise
+        finally:
+            self.mmio.write(CSR_MBIST_CTRL_EXT, saved_ext)
+
+    def bisr_caps(self) -> dict[str, int]:
+        c = self.mmio.read(CSR_BISR_CAPS)
+        return {
+            "num_spares": c & 0xFF,
+            "granularity": "word" if ((c >> 8) & 0xFF) == 0 else "row",
+            "phy_addr_w": (c >> 16) & 0xFF,
+            "nonvolatile": (c >> 24) & 1,
+            "parity_protected": (c >> 25) & 1,
+        }
+
+    def bisr_status(self) -> dict[str, int]:
+        s = self.mmio.read(CSR_BISR_STATUS)
+        return {
+            "bisr_en": s & 1,
+            "spares_tested": (s >> 1) & 1,
+            "spares_pass": (s >> 2) & 1,
+            "repairable": (s >> 3) & 1,
+            "unrepairable": (s >> 4) & 1,
+            "spare_exhausted": (s >> 5) & 1,
+            "tbl_parity_err": (s >> 6) & 1,
+            "post_repair_verified": (s >> 7) & 1,
+            "num_spares": (s >> 8) & 0xF,
+            "spares_healthy": (s >> 12) & 0xF,
+            "spares_used": (s >> 16) & 0xF,
+            "defects_detected": (s >> 20) & 0xF,
+            "defects_unrepaired": (s >> 24) & 0xF,
+            "spare_bad_mask": (s >> 28) & 0xF,
+        }
+
+    def bisr_table(self) -> list[dict[str, int]]:
+        n = self.bisr_caps()["num_spares"]
+        rows = []
+        for idx in range(n):
+            self.mmio.write(CSR_BISR_CTRL, CTRL_CMD_ONLY | (idx << 8))
+            e = self.mmio.read(CSR_BISR_ENTRY)
+            rows.append({
+                "idx": idx,
+                "bad_log_addr": e & 0xFFFF,
+                "spare_idx": (e >> 16) & 0x1F,
+                "valid": (e >> 21) & 1,
+                "spare_ok": (e >> 22) & 1,
+                "parity": (e >> 23) & 1,
+                "multi_hit": (e >> 24) & 1,
+            })
+        return rows
+
+    def clear_bisr(self) -> None:
+        self.mmio.write(CSR_BISR_CTRL, 1 << 2)  # bisr_clr, disables bisr_en/auto_alloc
+
+    def _wait_mbist_seq(self, seq_before: int, timeout_s: float) -> dict[str, Any]:
+        t0 = time.monotonic()
+        while time.monotonic() - t0 < timeout_s:
+            st = self.mmio.read(CSR_STATUS)
+            if (st >> 16) & 1:
+                raise RuntimeError("Hardware rejected overlapping BISR/MBIST start")
+            seq_now = (st >> 20) & 0xF
+            if (st & 1) == 0 and ((st >> 1) & 1) == 1 and seq_now != seq_before:
+                return {
+                    "pass": int(((st >> 2) & 1) == 0),
+                    "seq": seq_now,
+                    "march_cyc": self.mmio.read(CSR_MBIST_MARCH_CYC),
+                    "init_cyc": self.mmio.read(CSR_MBIST_INIT_CYC),
+                }
+        raise TimeoutError(f"BISR MBIST operation timed out after {timeout_s}s")
+
+    def test_spares(self, timeout_s: float = 1.0) -> dict[str, Any]:
+        if self.bisr_caps()["num_spares"] == 0:
+            raise RuntimeError("NUM_SPARES=0; no spare words available")
+        st_before = self.mmio.read(CSR_STATUS)
+        if st_before & 1:
+            raise RuntimeError("MBIST already busy; refusing spare test")
+        seq_before = (st_before >> 20) & 0xF
+        self.mmio.write(CSR_BISR_CTRL, (1 << 6) | (1 << 1) | 1)  # spare_test_start | auto_alloc | bisr_en
+        res = self._wait_mbist_seq(seq_before, timeout_s)
+        res["bisr"] = self.bisr_status()
+        return res
+
+    def verify_post_repair(self, bg_sel: int = 0, timeout_s: float = 1.0) -> dict[str, Any]:
+        if self.bisr_caps()["num_spares"] == 0:
+            raise RuntimeError("NUM_SPARES=0; no spare words available")
+        st_before = self.mmio.read(CSR_STATUS)
+        if st_before & 1:
+            raise RuntimeError("MBIST already busy; refusing post-repair verification")
+        seq_before = (st_before >> 20) & 0xF
+        self.mmio.write(CSR_MBIST_CTRL_EXT, bg_sel & 0x7)
+        self.mmio.write(CSR_BISR_CTRL, (1 << 5) | 1)  # verify_start | bisr_en
+        res = self._wait_mbist_seq(seq_before, timeout_s)
+        res["bisr"] = self.bisr_status()
+        return res
+
+    def scrub_ext_status(self) -> dict[str, int]:
+        st = self.mmio.read(CSR_SCRUB_STAT_EXT)
+        tr = self.mmio.read(CSR_SCRUB_ERR_TRACK)
+        return {
+            "scrub_addr": st & 0xFFFF,
+            "eff_interval": (st >> 16) & 0xFFFF,
+            "repeat_err_addr": tr & 0xFFFF,
+            "repeat_err_cnt": (tr >> 16) & 0xFF,
+            "ce_thresh_hit": (tr >> 24) & 1,
+            "repeat_err_flag": (tr >> 25) & 1,
+            "defer_max": self.mmio.read(CSR_SCRUB_DEFER_MAX) & 0xFFFF,
+            "irq_mask": self.mmio.read(CSR_IRQ_MASK) & 0xF,
+        }
+
+    def repair_flow(self, word_idx: int = 9, bit_idx: int = 35, stuck_val: int = 1,
+                    pattern: int = 0xCAFE_BABE) -> dict[str, Any]:
+        """7-step live BISR demo: healthy -> inject -> test spares -> detect/alloc -> verify -> host R/W."""
+        self._check_word(word_idx)
+        caps = self.bisr_caps()
+        if caps["num_spares"] == 0:
+            return {"status": "SKIPPED (NUM_SPARES=0)", "caps": caps}
+        saved_ctrl = self.mmio.read(CSR_CTRL) & 0x183
+        try:
+            self.disarm_injector()
+            self.clear_bisr()
+            self.clear(demand_scrub=True, scrub_en=False)
+            self.write_word(word_idx, pattern)
+            assert self.read_word(word_idx) == pattern
+            self.arm_stuck_at(word_idx, bit_idx, stuck_val)
+            sp = self.test_spares()
+            if not sp["bisr"]["spares_tested"] or sp["bisr"]["spares_healthy"] == 0:
+                raise RuntimeError(f"No healthy spares available: {sp}")
+            diag = self.run_mbist(bg_sel=0)
+            bs_after_diag = self.bisr_status()
+            if not (diag["pass"] == 0 and diag["fail_addr"] == word_idx
+                    and bs_after_diag["spares_used"] >= 1 and bs_after_diag["repairable"] == 1):
+                raise AssertionError(f"Unexpected BISR diagnosis: {diag}, {bs_after_diag}")
+            ver = self.verify_post_repair(bg_sel=0)
+            if not (ver["pass"] == 1 and ver["bisr"]["post_repair_verified"] == 1):
+                raise AssertionError(f"Post-repair verification failed: {ver}")
+            self.clear(demand_scrub=True, scrub_en=False)
+            self.write_word(word_idx, pattern)
+            got = self.read_word(word_idx)
+            st_rw = self.status()
+            if got != pattern or st_rw["ce_cnt"] != 0 or st_rw["ue_cnt"] != 0:
+                raise AssertionError(f"Repaired host R/W failed: {got:#x}, {st_rw}")
+            return {
+                "status": "PASS",
+                "caps": caps,
+                "diag": {"pass": diag["pass"], "fail_addr": diag["fail_addr"],
+                         "fail_mask": hex(diag["fail_mask"])},
+                "bisr_status": ver["bisr"],
+                "table": self.bisr_table(),
+                "host_rw_after_repair": hex(got),
+            }
+        finally:
+            self.recover_mbist(timeout_s=1.0, restore_ctrl=saved_ctrl)
+            self.clear_bisr()
+            self.write_word(word_idx, 0)
 
     def verify_all_39_741(self, word_idx: int = 0, pattern: int = 0xCAFE_BABE) -> dict[str, int]:
         """Inject all 39 single-bit and all 741 double-bit faults on real PYNQ-Z2 BRAM."""
@@ -333,16 +562,17 @@ class MemShield:
             self.mmio.write(CSR_CTRL, 0x02)  # re-enable demand scrub
             report["checks"]["background_scrub_ecc_bit36"] = "PASS"
 
-            # 5. March C- across all 4 data backgrounds (clean)
+            # 5. March C- across all 7 data backgrounds (clean) + full 7-BG sweep
             mbist_bg = {}
-            for bg in range(4):
+            for bg in range(7):
                 t_s = time.perf_counter()
                 res = self.run_mbist(bg_sel=bg)
                 dt_ms = (time.perf_counter() - t_s) * 1e3
                 if res["pass"] != 1:
                     raise AssertionError(f"Clean MBIST failed for background {bg}: {res}")
-                mbist_bg[f"bg{bg}"] = {"pass": 1, "wall_ms": round(dt_ms, 3)}
-            report["checks"]["mbist_4bg_clean"] = mbist_bg
+                mbist_bg[f"bg{bg}"] = {"pass": 1, "wall_ms": round(dt_ms, 3),
+                                       "march_cyc": res["march_cyc"], "init_cyc": res["init_cyc"]}
+            report["checks"]["mbist_7bg_clean"] = mbist_bg
 
             # 6. Stuck-at detection matrix (data SA0/SA1 + ECC check-bit SA1 at low/mid/top)
             sa_cases = [
@@ -359,6 +589,9 @@ class MemShield:
                 sa_res[label] = {"fail_addr": r["fail_addr"], "fail_elem": r["fail_elem"], "fail_mask": hex(r["fail_mask"])}
             self.disarm_injector()
             report["checks"]["mbist_stuck_at"] = sa_res
+
+            # 7. BISR spare test, detection, transparent repair, post-repair verify & host R/W
+            report["checks"]["bisr_repair_demo"] = self.repair_flow(word_idx=9, bit_idx=35, stuck_val=1)
 
             # 7. Host AXI4-Lite round-trip latency estimate (1,000 reads + 1,000 writes)
             t0 = time.perf_counter()
@@ -409,6 +642,9 @@ class _SecdedMockMMIO:
         self.inj_arm = 0
         self.inj_addr = 0
         self.inj_match = 0
+        self.inj_bit = 0
+        self.inj_sa_val = 0
+        self.mbist_ext = 0
         self.mbist_busy = 0
         self.mbist_done = 0
         self.mbist_fail = 0
@@ -417,12 +653,41 @@ class _SecdedMockMMIO:
         self.mbist_rej = 0
         self.mbist_aborted = 0
         self.abort_seen = False
+        self.bisr_en = 0
+        self.bisr_auto = 0
+        self.bisr_idx = 0
+        self.spares_tested = 0
+        self.bisr_tbl: list[dict[str, int]] = []
+        self.post_repair_ver = 0
+        self.num_spares = 2
 
     def read(self, offset: int) -> int:
         if offset == CSR_VERSION:
             return 0x4D53_0100
         if offset == CSR_VERSION_EXT:
             return 0x4D53_0200
+        if offset == CSR_BISR_CAPS:
+            return (1 << 25) | (11 << 16) | self.num_spares
+        if offset == CSR_BISR_STATUS:
+            used = len(self.bisr_tbl)
+            return (
+                self.bisr_en
+                | (self.spares_tested << 1)
+                | (self.spares_tested << 2)
+                | (int(used > 0) << 3)
+                | (self.post_repair_ver << 7)
+                | (self.num_spares << 8)
+                | ((self.num_spares if self.spares_tested else 0) << 12)
+                | (used << 16)
+                | (used << 20)
+            )
+        if offset == CSR_BISR_ENTRY:
+            if self.bisr_idx < len(self.bisr_tbl):
+                e = self.bisr_tbl[self.bisr_idx]
+                return (1 << 22) | (1 << 21) | (e["spare"] << 16) | e["addr"]
+            return 0
+        if offset == CSR_MBIST_CTRL_EXT:
+            return self.mbist_ext
         if offset == CSR_CONFIG:
             return (7 << 24) | (32 << 16) | self.depth
         if offset == CSR_CTRL:
@@ -480,6 +745,34 @@ class _SecdedMockMMIO:
             self.inj_match = (value >> 2) & 1
             self.inj_arm = (value >> 3) & 1
             self.inj_addr = (value >> 8) & 0xFFFF
+            self.inj_bit = (value >> 24) & 0x3F
+            self.inj_sa_val = (value >> 30) & 1
+            return
+        if offset == CSR_MBIST_CTRL_EXT:
+            self.mbist_ext = value & 0xF
+            return
+        if offset == CSR_BISR_CTRL:
+            if value & (1 << 2):
+                self.bisr_en = self.bisr_auto = self.spares_tested = self.post_repair_ver = 0
+                self.bisr_tbl = []
+            if value & CTRL_CMD_ONLY:
+                self.bisr_idx = (value >> 8) & 0xF
+                return
+            self.bisr_en = value & 1
+            self.bisr_auto = (value >> 1) & 1
+            self.bisr_idx = (value >> 8) & 0xF
+            if value & (1 << 6):
+                self.mbist_seq = (self.mbist_seq + 1) & 0xF
+                self.spares_tested = 1
+                self.mbist_done = 1
+                self.mbist_fail = 0
+                self.mbist_busy = 0
+            elif value & (1 << 5):
+                self.mbist_seq = (self.mbist_seq + 1) & 0xF
+                self.mbist_done = 1
+                self.mbist_fail = 0
+                self.mbist_busy = 0
+                self.post_repair_ver = 1
             return
         if offset == CSR_CTRL:
             want_start = bool((value >> 2) & 1)
@@ -488,6 +781,7 @@ class _SecdedMockMMIO:
                 return
             if not (value & CTRL_CMD_ONLY):
                 self.ctrl = value & 0x183
+                self.mbist_ext = (self.mbist_ext & 0x8) | ((value >> 7) & 3)
             if (value >> 4) & 1:
                 self.ce_cnt = self.ue_cnt = self.scrub_fix_cnt = 0
             if (value >> 5) & 1:
@@ -502,7 +796,7 @@ class _SecdedMockMMIO:
                 self.mbist_rej = 0
                 self.mbist_aborted = 0
                 self.mbist_seq = (self.mbist_seq + 1) & 0xF
-                bg = (self.ctrl >> 7) & 3
+                bg = 6 if (self.mbist_ext & 0x8) else (self.mbist_ext & 7)
                 if self.hang_mbist:
                     self.mbist_busy = 1
                     self.mbist_done = 0
@@ -551,8 +845,13 @@ def _selftest() -> None:
     mock.mbist_busy = 0
     # Normal MBIST preserves scrub config when bg_sel=None and verifies seq/bg
     mock.ctrl = 0x0103
+    mock.mbist_ext = 2
     r = ms.run_mbist()
     assert r["pass"] == 1 and r["bg_done"] == 2 and mock.ctrl == 0x0103
+    assert ms.run_mbist(bg_sel=6)["bg_done"] == 6
+    assert ms.run_mbist_all_bg()["bg_all_done"] == 0
+    assert ms.bisr_caps()["num_spares"] == 2
+    assert ms.test_spares()["bisr"]["spares_healthy"] == 2
     # Timeout + exception-safe abort and injector disarm
     hang_mock = _SecdedMockMMIO(hang_mbist=True)
     ms_hang = MemShield(hang_mock)

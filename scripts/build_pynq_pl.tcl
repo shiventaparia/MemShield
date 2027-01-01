@@ -10,6 +10,7 @@ read_verilog -sv [list \
     [file join $root rtl prim_secded_39_32_enc.sv] \
     [file join $root rtl prim_secded_39_32_dec.sv] \
     [file join $root rtl memshield_mbist.sv] \
+    [file join $root rtl memshield_bisr.sv] \
     [file join $root rtl memshield_scrubber.sv] \
     [file join $root rtl memshield_sram_bram.sv] \
     [file join $root rtl memshield_ctrl.sv] \

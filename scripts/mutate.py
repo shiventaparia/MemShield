@@ -123,7 +123,7 @@ MUTANTS = [
     (
         "scrubber_drop_force_req",
         "rtl/memshield_scrubber.sv",
-        "  assign force_req    = rd_req && (defer_cnt_q >= MAX_WAIT_LP);",
+        "  assign force_req    = rd_req && defer_hit_q;",
         "  assign force_req    = 1'b0;",
         "sys",
     ),

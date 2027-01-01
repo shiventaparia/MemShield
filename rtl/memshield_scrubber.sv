@@ -46,6 +46,7 @@ module memshield_scrubber #(
   reg [ADDR_W-1:0] addr_q;
   reg [15:0]       timer_q;
   reg [15:0]       defer_cnt_q;
+  reg              defer_hit_q;
   reg [15:0]       defer_max_q;
   reg [15:0]       eff_interval_q;
   reg              pass_had_ce_q;
@@ -58,7 +59,7 @@ module memshield_scrubber #(
   wire timer_ready = once_q || (timer_q == 16'd0);
 
   assign rd_req       = !pause && !waiting_q && active_mode && timer_ready;
-  assign force_req    = rd_req && (defer_cnt_q >= MAX_WAIT_LP);
+  assign force_req    = rd_req && defer_hit_q;
   assign busy         = waiting_q || once_q;
   assign addr         = addr_q;
   assign eff_interval = active_iv;
@@ -69,6 +70,7 @@ module memshield_scrubber #(
       addr_q         <= ZERO_ADDR;
       timer_q        <= 16'd16;
       defer_cnt_q    <= 16'd0;
+      defer_hit_q    <= 1'b0;
       defer_max_q    <= 16'd0;
       eff_interval_q <= 16'd16;
       pass_had_ce_q  <= 1'b0;
@@ -99,8 +101,10 @@ module memshield_scrubber #(
 
       if (pause || rd_grant || !rd_req) begin
         defer_cnt_q <= 16'd0;
+        defer_hit_q <= 1'b0;
       end else if (defer_cnt_q < MAX_WAIT_LP) begin
         defer_cnt_q <= defer_cnt_q + 16'd1;
+        defer_hit_q <= ((defer_cnt_q + 16'd1) >= MAX_WAIT_LP);
         if ((defer_cnt_q + 16'd1) > defer_max_q) begin
           defer_max_q <= defer_cnt_q + 16'd1;
         end

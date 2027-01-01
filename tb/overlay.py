@@ -140,7 +140,7 @@ def main():
 
     # Never emit a hardware report or use simulator wall time as board latency.
     checks = report["checks"]
-    for background in checks["mbist_4bg_clean"].values():
+    for background in checks["mbist_7bg_clean"].values():
         del background["wall_ms"]
     summary = {"source": "Icarus RTL simulation of memshield_axil_bd",
                "transactions": bus.count, "decode": decode,
