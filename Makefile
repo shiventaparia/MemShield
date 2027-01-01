@@ -76,19 +76,23 @@ coverage: build
 	cat build/cov_summary.txt
 
 formal: build
-	@echo "[formal 1/4] secded_proof (Yosys SAT, all 2^32 words x 39 single + 741 double)"
+	@echo "[formal 1/5] secded_proof (Yosys SAT, all 2^32 words x 39 single + 741 double)"
 	timeout 120 yosys -s formal/secded_proof.ys > build/secded_proof.log
 	grep -E "SAT proof|SUCCESS" build/secded_proof.log
-	@echo "[formal 2/4] mbist_formal (yosys-smtbmc, solver=$(SMT_SOLVER), depth=25)"
+	@echo "[formal 2/5] mbist_formal (yosys-smtbmc, solver=$(SMT_SOLVER), depth=25)"
 	yosys -q -s formal/mbist_bmc.ys
 	timeout 120 yosys-smtbmc -s $(SMT_SOLVER) --unroll --noprogress -t 25 build/mbist_formal.smt2
-	@echo "[formal 3/4] ctrl_formal (yosys-smtbmc, solver=$(SMT_SOLVER), depth=20)"
+	@echo "[formal 3/5] scrubber_formal (yosys-smtbmc, solver=$(SMT_SOLVER), depth=20)"
+	yosys -q -s formal/scrubber_bmc.ys
+	timeout 120 yosys-smtbmc -s $(SMT_SOLVER) --unroll --noprogress -t 20 build/scrubber_formal.smt2
+	timeout 60 yosys-smtbmc -s $(SMT_SOLVER) --unroll --noprogress -c -t 20 build/scrubber_formal.smt2
+	@echo "[formal 4/5] ctrl_formal (yosys-smtbmc, solver=$(SMT_SOLVER), depth=20)"
 	yosys -q -s formal/ctrl_bmc.ys
 	timeout 180 yosys-smtbmc -s $(SMT_SOLVER) --unroll --noprogress -t 20 build/ctrl_formal.smt2
 	$(MAKE) formal-axil
 
 formal-axil: build
-	@echo "[formal 4/4] AXI4-Lite scoreboard and covers (solver=$(SMT_SOLVER), depth=12)"
+	@echo "[formal 5/5] AXI4-Lite scoreboard and covers (solver=$(SMT_SOLVER), depth=12)"
 	yosys -q -s formal/axil_bmc.ys
 	timeout 180 yosys-smtbmc -s $(SMT_SOLVER) --unroll --noprogress -t 12 build/axil_formal.smt2
 	timeout 60 yosys-smtbmc -s $(SMT_SOLVER) --unroll --noprogress -c -t 12 build/axil_formal.smt2

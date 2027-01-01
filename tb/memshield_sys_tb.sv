@@ -458,6 +458,56 @@ module memshield_sys_tb;
                  "core_wstrb_ue_no_write");
     end
 
+    // 15. Phase 1.4: Host traffic must not starve the background scrubber
+    begin : b_scrub_no_starve
+      integer cyc, rds, max_stall, cur_stall, wait_c, data_bad;
+      reg [31:0] pass_after;
+      reg [3:0]  exp_addr;
+      csr_wr(CSR_INJ_CTRL, 32'd0);
+      for (i = 0; i < DEPTH; i = i + 1) begin
+        mem_wr(i[3:0], 32'h5A00_0000 | i[31:0]);
+      end
+      csr_wr(CSR_SCRUB_INTERVAL, 32'd4);
+      csr_wr(CSR_CTRL, 32'h0000_003B); // clr alerts+counters, scrub_once=1 (addr->0), scrub_en=1, demand_scrub_en=1
+      rds = 0;
+      max_stall = 0;
+      cur_stall = 0;
+      data_bad = 0;
+      exp_addr = 4'd0;
+      @(negedge clk);
+      req_valid  = 1'b1;
+      req_is_csr = 1'b0;
+      req_we     = 1'b0;
+      req_wstrb  = 4'hF;
+      req_addr   = 4'd0;
+      for (cyc = 0; cyc < 3000; cyc = cyc + 1) begin
+        if (rsp_valid && (rsp_err !== 2'b00 || rsp_rdata !== (32'h5A00_0000 | {28'd0, exp_addr}))) begin
+          data_bad = data_bad + 1;
+        end
+        if (req_ready) begin
+          exp_addr = req_addr;
+          rds = rds + 1;
+          if (cur_stall > max_stall) max_stall = cur_stall;
+          cur_stall = 0;
+        end else begin
+          cur_stall = cur_stall + 1;
+        end
+        @(posedge clk);
+        @(negedge clk);
+        if (cur_stall == 0) req_addr = rds[3:0];
+      end
+      req_valid = 1'b0;
+      wait_c = 0;
+      while (!req_ready && wait_c < 20) begin @(negedge clk); wait_c = wait_c + 1; end
+      csr_rd(CSR_SCRUB_CNT, rval);
+      pass_after = rval[31:16];
+      csr_wr(CSR_CTRL, 32'h0000_0002); // disable bg scrub
+      $display("INFO: scrub_no_starve reads=%0d scrub_passes=%0d max_stall=%0d data_bad=%0d",
+               rds, pass_after, max_stall, data_bad);
+      check_cond(pass_after >= 32'd1 && max_stall <= 3 && data_bad == 0,
+                 "scrub_not_starved_by_host_reads");
+    end
+
     $display("SUMMARY: memshield_sys passed=%0d failed=%0d", pass_cnt, fail_cnt);
     if (fail_cnt != 0) $fatal(1, "System testbench failed");
     $finish;

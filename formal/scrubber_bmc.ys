@@ -1,0 +1,9 @@
+read -formal -sv rtl/memshield_scrubber.sv
+read -formal -sv formal/scrubber_formal.sv
+prep -top scrubber_formal
+# Lower clocked $check cells for this single-clock harness before SMT export.
+async2sync
+select -assert-any t:$assert
+select -assert-any t:$assume
+select -assert-any t:$cover
+write_smt2 -wires build/scrubber_formal.smt2

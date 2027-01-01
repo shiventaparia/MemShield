@@ -20,7 +20,8 @@
 //      requests, eliminating stale-writeback races against concurrent host writes.
 
 module memshield_ctrl #(
-  parameter integer ADDR_W = 4
+  parameter integer ADDR_W         = 4,
+  parameter integer SCRUB_MAX_WAIT = 64
 ) (
   input  wire              clk,
   input  wire              rst_n,
@@ -142,14 +143,21 @@ module memshield_ctrl #(
   wire [15:0] last_err_addr_ext = {{(16-ADDR_W){1'b0}}, last_err_addr_q};
   wire [3:0]  csr_addr          = req_addr[3:0];
 
-  // Handshake classification
-  assign req_ready = (state_q == ST_IDLE) || ((state_q == ST_MBIST) && req_is_csr);
+  // Handshake classification (scrubber force_req temporarily preempts ST_IDLE)
+  wire scrub_rd_req;
+  wire scrub_force_req;
+  wire scrub_busy_i;
+  wire [ADDR_W-1:0] scrub_addr;
+  wire              scrub_pass_pulse;
+  wire              scrub_rd_grant = (state_q == ST_IDLE) && (!req_valid || scrub_force_req) && scrub_rd_req;
 
-  wire host_fire   = req_valid && req_ready;
-  wire csr_fire    = host_fire && req_is_csr;
-  wire csr_wr      = csr_fire && req_we;
-  wire host_mem_rd      = (state_q == ST_IDLE) && req_valid && !req_is_csr && !req_we;
-  wire host_mem_wr      = (state_q == ST_IDLE) && req_valid && !req_is_csr && req_we;
+  assign req_ready = ((state_q == ST_IDLE) && !scrub_force_req) || ((state_q == ST_MBIST) && req_is_csr);
+
+  wire host_fire        = req_valid && req_ready;
+  wire csr_fire         = host_fire && req_is_csr;
+  wire csr_wr           = csr_fire && req_we;
+  wire host_mem_rd      = (state_q == ST_IDLE) && !scrub_force_req && req_valid && !req_is_csr && !req_we;
+  wire host_mem_wr      = (state_q == ST_IDLE) && !scrub_force_req && req_valid && !req_is_csr && req_we;
   wire host_mem_wr_full = host_mem_wr && (req_wstrb == 4'hF);
   wire host_mem_wr_noop = host_mem_wr && (req_wstrb == 4'h0);
   wire host_mem_wr_rmw  = host_mem_wr && (req_wstrb != 4'h0) && (req_wstrb != 4'hF);
@@ -163,13 +171,6 @@ module memshield_ctrl #(
   wire cmd_clr_counters = csr_wr && (csr_addr == CSR_CTRL) && req_wdata[4];
   wire cmd_clr_alerts   = csr_wr && (csr_addr == CSR_CTRL) && req_wdata[5];
   wire cmd_mbist_abort  = csr_wr && (csr_addr == CSR_CTRL) && req_wdata[6] && (state_q == ST_MBIST);
-
-  // Scrubber wires
-  wire              scrub_rd_req;
-  wire              scrub_busy_i;
-  wire [ADDR_W-1:0] scrub_addr;
-  wire              scrub_pass_pulse;
-  wire              scrub_rd_grant = (state_q == ST_IDLE) && !req_valid && scrub_rd_req;
 
   // Shared encoder / decoder wires
   wire [31:0] enc_data_i;
@@ -263,17 +264,19 @@ module memshield_ctrl #(
 
   // Background scrubber scheduler
   memshield_scrubber #(
-    .ADDR_W (ADDR_W)
+    .ADDR_W         (ADDR_W),
+    .SCRUB_MAX_WAIT (SCRUB_MAX_WAIT)
   ) u_scrubber (
     .clk        (clk),
     .rst_n      (rst_n),
     .scrub_en   (scrub_en_q),
     .scrub_once (cmd_scrub_once),
-    .pause      ((state_q == ST_MBIST) || cmd_mbist_start),
+    .pause      (state_q == ST_MBIST),
     .interval   (scrub_interval_q),
     .rd_grant   (scrub_rd_grant),
     .step_done  (scrub_step_done),
     .rd_req     (scrub_rd_req),
+    .force_req  (scrub_force_req),
     .busy       (scrub_busy_i),
     .addr       (scrub_addr),
     .pass_done  (scrub_pass_pulse)
@@ -731,6 +734,14 @@ module memshield_ctrl #(
         assert(sa_addr_hit_q == ({{(16-ADDR_W){1'b0}}, sram_addr_q} == inj_addr_q));
         assert(inj_rd_match_q == (!inj_addr_match_q || ({{(16-ADDR_W){1'b0}}, sram_addr_q} == inj_addr_q)));
         assert(inj_bit_valid_q == (inj_bit_q < 6'd39));
+      end
+
+      // 9. Bounded scrubber anti-starvation: forced scrub immediately wins ST_IDLE
+      if (state_q == ST_IDLE && scrub_force_req) begin
+        assert(scrub_rd_grant && !req_ready && !host_mem_rd && !host_mem_wr);
+      end
+      if ($past(state_q == ST_IDLE && scrub_force_req)) begin
+        assert(state_q == ST_SCRUB_WAIT);
       end
     end
   end

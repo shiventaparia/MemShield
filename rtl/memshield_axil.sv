@@ -19,9 +19,10 @@
 //     Partial CSR writes, misalignment and unmapped offsets return SLVERR.
 
 module memshield_axil #(
-  parameter integer ADDR_W      = 10,
-  parameter integer AXI_ADDR_W  = 16,
-  parameter integer USE_BRAM    = 1
+  parameter integer ADDR_W         = 10,
+  parameter integer AXI_ADDR_W     = 16,
+  parameter integer USE_BRAM       = 1,
+  parameter integer SCRUB_MAX_WAIT = 64
 ) (
   input  wire                  s_axi_aclk,
   input  wire                  s_axi_aresetn,
@@ -97,7 +98,8 @@ module memshield_axil #(
   wire [38:0]       sram_rdata;
 
   memshield_ctrl #(
-    .ADDR_W (ADDR_W)
+    .ADDR_W         (ADDR_W),
+    .SCRUB_MAX_WAIT (SCRUB_MAX_WAIT)
   ) u_ctrl (
     .clk        (s_axi_aclk),
     .rst_n      (s_axi_aresetn),

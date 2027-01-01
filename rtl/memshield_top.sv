@@ -6,7 +6,8 @@
 // suitable for chipflow / LibreLane RTL-to-GDS on IHP SG13G2.
 
 module memshield_top #(
-  parameter integer ADDR_W = 4
+  parameter integer ADDR_W         = 4,
+  parameter integer SCRUB_MAX_WAIT = 64
 ) (
   input  wire              clk,
   input  wire              rst_n,
@@ -37,7 +38,8 @@ module memshield_top #(
   wire [38:0]       sram_rdata;
 
   memshield_ctrl #(
-    .ADDR_W (ADDR_W)
+    .ADDR_W         (ADDR_W),
+    .SCRUB_MAX_WAIT (SCRUB_MAX_WAIT)
   ) u_ctrl (
     .clk        (clk),
     .rst_n      (rst_n),

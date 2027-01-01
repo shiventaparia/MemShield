@@ -11,7 +11,7 @@ MemShield wraps OpenTitan's compact, Apache-2.0 odd-weight-column Hsiao SECDED `
 - **Pre-registered read-path fault matching** (`sa_addr_hit_q`, `inj_rd_match_q`, `sa_bit_mask_q`) latched at read launch / CSR write — removes the 16-bit address comparator and 39-bit shifter from the `SRAM → SECDED` critical path with zero added latency (proven equivalent by formal assertion #8).
 - **Back-to-back MBIST restart safety**: permits `mbist_start` during the single `ST_MBIST && !mbist_busy` exit cycle so tight polling loops never lose a restart command.
 - **Strict UE non-writeback invariant**: double-bit uncorrectable errors (`err == 2'b10`) assert sticky `irq_ue` / `ue_alert`, increment saturating `ue_cnt`, latch diagnostics (`LAST_ERR`), and **never** write back a potentially corrupted word.
-- **Host-priority autonomous scrubber (`memshield_scrubber`)**: supports periodic sweeping (`SCRUB_INTERVAL`) and one-shot full-memory sweeps (`CTRL.scrub_once`), pausing cleanly during MBIST.
+- **Host-priority autonomous scrubber with bounded anti-starvation (`memshield_scrubber`)**: supports periodic sweeping (`SCRUB_INTERVAL`) and one-shot full-memory sweeps (`CTRL.scrub_once`), pausing cleanly during MBIST. After `SCRUB_MAX_WAIT` consecutive deferred cycles (configurable parameter, default `64`, must be `>= 1`), the scrubber asserts `force_req` so the controller drops `req_ready` in `ST_IDLE` and grants one scrub step. Worst-case added host latency is **2 cycles** for a clean/UE scrub read (`ST_IDLE` grant + `ST_SCRUB_WAIT`) or **3 cycles** for a CE repair (`ST_IDLE` grant + `ST_SCRUB_WAIT` + `ST_SCRUB_WB`), occurring at most once per `SCRUB_MAX_WAIT` deferred cycles.
 - **Canonical 6-element March C− MBIST (`memshield_mbist`)**: operates directly on raw 39-bit codewords (covering both 32 data bitcells and 7 ECC parity bitcells) with four selectable data backgrounds (`00`: solid `0`, `01`: `0x2A_AAAA_AAAA`, `10`: `0x33_3333_3333`, `11`: `0x0F_0F0F_0F0F`) to address intra-word coupling faults. **Destructive operation:** both March C− completion and `mbist_abort` destroy prior memory contents and execute a full zero-codeword initialization sweep (`ELEM_CLR = 6`) before releasing `mbist_busy`, leaving every word at valid `39'h0`.
 - **Programmable fault injector**: supports one-shot write-path XOR (SEU/MBU), one-shot read-path XOR (transient read disturb), and persistent single-cell stuck-at (`mode = 2'b11`) for live silicon MBIST self-test.
 
@@ -19,7 +19,7 @@ MemShield wraps OpenTitan's compact, Apache-2.0 odd-weight-column Hsiao SECDED `
 
 | State | Responsibility | `req_ready` |
 | --- | --- | --- |
-| `ST_IDLE` | Dispatches host write/read (strict priority), CSR access, MBIST start, or background scrub read. | `1` |
+| `ST_IDLE` | Dispatches host write/read (strict priority unless `scrub_force_req`), CSR access, MBIST start, or background scrub read. | `!scrub_force_req` |
 | `ST_HOST_RD_WAIT` | Decodes 1-cycle SRAM read data; returns `rsp_valid`/`rsp_rdata`/`rsp_err`. On CE with `demand_scrub_en`, latches `wb_data_q` and enters `ST_DEMAND_WB`. On UE, returns to `ST_IDLE`. | `0` |
 | `ST_DEMAND_WB` | Re-encodes `wb_data_q` through shared encoder and atomically repairs SRAM bitcell before accepting next host command. | `0` |
 | `ST_SCRUB_WAIT` | Decodes background scrub read. On CE, enters `ST_SCRUB_WB`. On clean or UE, advances scrubber and returns to `ST_IDLE`. | `0` |
