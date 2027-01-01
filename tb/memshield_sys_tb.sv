@@ -324,6 +324,23 @@ module memshield_sys_tb;
     repeat (3) @(posedge clk);
     check_cond(!mbist_busy && !mbist_done, "mbist_abort_returns_idle");
 
+    // 12. Phase 1.1: All 4 MBIST backgrounds leave valid zero codewords on every address
+    csr_wr(CSR_INJ_CTRL, 32'd0);
+    for (j = 0; j < 4; j = j + 1) begin
+      csr_wr(CSR_CTRL, 32'h0000_0036 | (j << 7));
+      wait (mbist_done && !mbist_busy);
+      repeat (2) @(posedge clk);
+      k = 0;
+      for (i = 0; i < DEPTH; i = i + 1) begin
+        mem_rd(i[3:0], rval, rerr);
+        if (rval === 32'd0 && rerr === 2'b00) k = k + 1;
+        else if (i == 0)
+          $display("INFO: post-MBIST bg=%0d word=0 got=%08h err=%b", j, rval, rerr);
+      end
+      if (k != DEPTH) $display("FAIL: mbist_bg%0d_leaves_zero (%0d/%0d clean)", j, k, DEPTH);
+      check_cond(k == DEPTH, "mbist_bg_leaves_valid_zero");
+    end
+
     $display("SUMMARY: memshield_sys passed=%0d failed=%0d", pass_cnt, fail_cnt);
     if (fail_cnt != 0) $fatal(1, "System testbench failed");
     $finish;

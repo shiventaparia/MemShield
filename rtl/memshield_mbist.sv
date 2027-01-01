@@ -53,12 +53,13 @@ module memshield_mbist #(
   localparam [2:0] BIST_CHECK = 3'd2;
   localparam [2:0] BIST_WRITE = 3'd3;
 
-  localparam [2:0] ELEM_M0 = 3'd0; // up   (w0)
-  localparam [2:0] ELEM_M1 = 3'd1; // up   (r0, w1)
-  localparam [2:0] ELEM_M2 = 3'd2; // up   (r1, w0)
-  localparam [2:0] ELEM_M3 = 3'd3; // down (r0, w1)
-  localparam [2:0] ELEM_M4 = 3'd4; // down (r1, w0)
-  localparam [2:0] ELEM_M5 = 3'd5; // up   (r0)
+  localparam [2:0] ELEM_M0  = 3'd0; // up   (w0)
+  localparam [2:0] ELEM_M1  = 3'd1; // up   (r0, w1)
+  localparam [2:0] ELEM_M2  = 3'd2; // up   (r1, w0)
+  localparam [2:0] ELEM_M3  = 3'd3; // down (r0, w1)
+  localparam [2:0] ELEM_M4  = 3'd4; // down (r1, w0)
+  localparam [2:0] ELEM_M5  = 3'd5; // up   (r0)
+  localparam [2:0] ELEM_CLR = 3'd6; // up   (w 39'h0) valid SECDED zero init
 
   reg [2:0]        state_q;
   reg [2:0]        elem_q;
@@ -92,7 +93,8 @@ module memshield_mbist #(
   wire dir_down   = (elem_q == ELEM_M3) || (elem_q == ELEM_M4);
 
   wire [DATA_W-1:0] expect_word = expect_one ? ~bg_word : bg_word;
-  wire [DATA_W-1:0] write_word  = write_one  ? ~bg_word : bg_word;
+  wire [DATA_W-1:0] write_word  = (elem_q == ELEM_CLR) ? {DATA_W{1'b0}}
+                                                       : (write_one ? ~bg_word : bg_word);
   wire [DATA_W-1:0] mismatch    = sram_rdata ^ expect_word;
   wire              has_err     = |mismatch;
 
@@ -171,8 +173,10 @@ module memshield_mbist #(
 
           if (elem_q == ELEM_M5) begin
             if (addr_q == LAST_ADDR) begin
-              state_q <= BIST_IDLE;
-              done_q  <= 1'b1;
+              // Sweep all addresses to valid SECDED(39,32) zero codeword before releasing busy
+              elem_q  <= ELEM_CLR;
+              addr_q  <= ZERO_ADDR;
+              state_q <= BIST_WRITE;
             end else begin
               addr_q  <= addr_q + ONE_ADDR;
               state_q <= BIST_READ;
@@ -189,6 +193,16 @@ module memshield_mbist #(
               elem_q  <= ELEM_M1;
               addr_q  <= ZERO_ADDR;
               state_q <= BIST_READ;
+            end else begin
+              addr_q  <= addr_q + ONE_ADDR;
+              state_q <= BIST_WRITE;
+            end
+          end else if (elem_q == ELEM_CLR) begin
+            if (addr_q == LAST_ADDR) begin
+              state_q <= BIST_IDLE;
+              elem_q  <= ELEM_M0;
+              addr_q  <= ZERO_ADDR;
+              done_q  <= 1'b1;
             end else begin
               addr_q  <= addr_q + ONE_ADDR;
               state_q <= BIST_WRITE;

@@ -69,16 +69,17 @@ module mbist_formal (
     else if (!busy && start) f_bg_q <= bg_sel;
 
     if (f_past_valid && $past(rst_n) && rst_n) begin
-      // Element index is always a legal March C- element M0..M5
-      assert(elem <= 3'd5);
+      // Element index is always a legal March C- element M0..M5 or ELEM_CLR (6)
+      assert(elem <= 3'd6);
 
       // SRAM request only asserted when MBIST is busy
       if (!busy) assert(!sram_req);
 
-      // Write patterns are strictly bg_word (M0, M2, M4) or ~bg_word (M1, M3) across all 39 bits
+      // Write patterns are strictly bg_word (M0, M2, M4), ~bg_word (M1, M3), or 0 (ELEM_CLR)
       if (sram_req && sram_we) begin
         if (elem == 3'd0 || elem == 3'd2 || elem == 3'd4) assert(sram_wdata == f_bg_word);
         if (elem == 3'd1 || elem == 3'd3)                 assert(sram_wdata == ~f_bg_word);
+        if (elem == 3'd6)                                 assert(sram_wdata == 39'd0);
         // M5 is read-only
         assert(elem != 3'd5);
       end
