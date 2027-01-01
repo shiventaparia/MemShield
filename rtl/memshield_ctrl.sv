@@ -100,6 +100,11 @@ module memshield_ctrl #(
   localparam [4:0] CSR_MBIST_STAT_EXT  = 5'h15;
   localparam [4:0] CSR_MBIST_MARCH_CYC = 5'h16;
   localparam [4:0] CSR_MBIST_INIT_CYC  = 5'h17;
+  localparam [4:0] CSR_SCRUB_CTRL_EXT  = 5'h18;
+  localparam [4:0] CSR_SCRUB_STAT_EXT  = 5'h19;
+  localparam [4:0] CSR_SCRUB_ERR_TRACK = 5'h1A;
+  localparam [4:0] CSR_IRQ_MASK        = 5'h1B;
+  localparam [4:0] CSR_SCRUB_DEFER_MAX = 5'h1D;
   localparam [4:0] CSR_VERSION_EXT     = 5'h1F;
 
   // Fault injection modes
@@ -166,6 +171,17 @@ module memshield_ctrl #(
   reg                  in_spare_test_q;
   reg                  verify_logical_q;
 
+  // Scrubber & interrupt policy extensions
+  reg [15:0]           ce_thresh_q;
+  reg                  scrub_high_prio_q;
+  reg                  adaptive_en_q;
+  reg [7:0]            adaptive_min_q;
+  reg                  ce_thresh_hit_q;
+  reg [ADDR_W-1:0]     repeat_err_addr_q;
+  reg [7:0]            repeat_err_cnt_q;
+  reg                  repeat_err_flag_q;
+  reg [3:0]            irq_mask_q; // [0]=ce, [1]=ue, [2]=ce_thresh, [3]=bisr_unrep (reset 4'b1000)
+
   // MBIST command-tracking state (prevents overlapping start false-pass)
   reg              mbist_start_rej_q;
   reg              mbist_aborted_q;
@@ -183,21 +199,24 @@ module memshield_ctrl #(
   endgenerate
   wire [4:0]  csr_addr_ext      = {req_csr_bank, csr_low};
 
-  // Handshake classification (scrubber force_req temporarily preempts ST_IDLE)
+  // Handshake classification (scrubber force_req or high-priority mode preempts ST_IDLE)
   wire scrub_rd_req;
   wire scrub_force_req;
   wire scrub_busy_i;
   wire [ADDR_W-1:0] scrub_addr;
+  wire [15:0]       scrub_eff_interval;
+  wire [15:0]       scrub_defer_max;
   wire              scrub_pass_pulse;
-  wire              scrub_rd_grant = (state_q == ST_IDLE) && (!req_valid || scrub_force_req) && scrub_rd_req;
+  wire              scrub_preempt  = scrub_force_req || (scrub_high_prio_q && scrub_rd_req);
+  wire              scrub_rd_grant = (state_q == ST_IDLE) && (!req_valid || scrub_preempt) && scrub_rd_req;
 
-  assign req_ready = ((state_q == ST_IDLE) && !scrub_force_req) || ((state_q == ST_MBIST) && req_is_csr);
+  assign req_ready = ((state_q == ST_IDLE) && !scrub_preempt) || ((state_q == ST_MBIST) && req_is_csr);
 
   wire host_fire        = req_valid && req_ready;
   wire csr_fire         = host_fire && req_is_csr;
   wire csr_wr           = csr_fire && req_we;
-  wire host_mem_rd      = (state_q == ST_IDLE) && !scrub_force_req && req_valid && !req_is_csr && !req_we;
-  wire host_mem_wr      = (state_q == ST_IDLE) && !scrub_force_req && req_valid && !req_is_csr && req_we;
+  wire host_mem_rd      = (state_q == ST_IDLE) && !scrub_preempt && req_valid && !req_is_csr && !req_we;
+  wire host_mem_wr      = (state_q == ST_IDLE) && !scrub_preempt && req_valid && !req_is_csr && req_we;
   wire host_mem_wr_full = host_mem_wr && (req_wstrb == 4'hF);
   wire host_mem_wr_noop = host_mem_wr && (req_wstrb == 4'h0);
   wire host_mem_wr_rmw  = host_mem_wr && (req_wstrb != 4'h0) && (req_wstrb != 4'hF);
@@ -267,14 +286,12 @@ module memshield_ctrl #(
   wire [15:0] bisr_phy_addr_ext   = {{(16-PHY_ADDR_W){1'b0}}, bisr_phy_addr};
   wire [15:0] mbist_fail_addr_ext = {{(16-PHY_ADDR_W){1'b0}}, mbist_fail_addr};
   wire [15:0] mbist_sram_addr_ext = {{(16-PHY_ADDR_W){1'b0}}, mbist_eff_addr};
-  wire [3:0]  scrub_addr_lo;
-  generate
-    if (ADDR_W >= 4) begin : g_scr_lo_ge4
-      assign scrub_addr_lo = scrub_addr[3:0];
-    end else begin : g_scr_lo_lt4
-      assign scrub_addr_lo = {{(4-ADDR_W){1'b0}}, scrub_addr};
-    end
-  endgenerate
+  wire [15:0] scrub_addr_ext      = {{(16-ADDR_W){1'b0}}, scrub_addr};
+  wire [15:0] repeat_err_addr_ext = {{(16-ADDR_W){1'b0}}, repeat_err_addr_q};
+  wire        ce_event_pulse      = ((state_q == ST_HOST_RD_WAIT) || (state_q == ST_HOST_RMW_WAIT) ||
+                                     (state_q == ST_SCRUB_WAIT)) && (dec_err_o == 2'b01);
+  wire        err_event_pulse     = ((state_q == ST_HOST_RD_WAIT) || (state_q == ST_HOST_RMW_WAIT) ||
+                                     (state_q == ST_SCRUB_WAIT)) && (dec_err_o != 2'b00);
 
   // Fault injection matching (matches PHYSICAL addresses on writes, reads, RMW, scrub, MBIST)
   wire inj_wr_match = !inj_addr_match_q || (bisr_phy_addr_ext == inj_addr_q);
@@ -409,24 +426,29 @@ module memshield_ctrl #(
     .ADDR_W         (ADDR_W),
     .SCRUB_MAX_WAIT (SCRUB_MAX_WAIT)
   ) u_scrubber (
-    .clk        (clk),
-    .rst_n      (rst_n),
-    .scrub_en   (scrub_en_q),
-    .scrub_once (cmd_scrub_once),
-    .pause      (state_q == ST_MBIST),
-    .interval   (scrub_interval_q),
-    .rd_grant   (scrub_rd_grant),
-    .step_done  (scrub_step_done),
-    .rd_req     (scrub_rd_req),
-    .force_req  (scrub_force_req),
-    .busy       (scrub_busy_i),
-    .addr       (scrub_addr),
-    .pass_done  (scrub_pass_pulse)
+    .clk                   (clk),
+    .rst_n                 (rst_n),
+    .scrub_en              (scrub_en_q),
+    .scrub_once            (cmd_scrub_once),
+    .pause                 (state_q == ST_MBIST),
+    .interval              (scrub_interval_q),
+    .adaptive_en           (adaptive_en_q),
+    .adaptive_min_interval (adaptive_min_q),
+    .ce_event              (ce_event_pulse),
+    .rd_grant              (scrub_rd_grant),
+    .step_done             (scrub_step_done),
+    .rd_req                (scrub_rd_req),
+    .force_req             (scrub_force_req),
+    .busy                  (scrub_busy_i),
+    .addr                  (scrub_addr),
+    .eff_interval          (scrub_eff_interval),
+    .defer_max             (scrub_defer_max),
+    .pass_done             (scrub_pass_pulse)
   );
 
-  // Registered alert outputs
-  assign irq_ce = ce_alert_q;
-  assign irq_ue = ue_alert_q;
+  // Registered alert outputs (masked via CSR_IRQ_MASK; bisr_unrep masked by default for compat)
+  assign irq_ce = (ce_alert_q && !irq_mask_q[0]) || (ce_thresh_hit_q && !irq_mask_q[2]);
+  assign irq_ue = (ue_alert_q && !irq_mask_q[1]) || (bisr_unrepairable && !irq_mask_q[3]);
 
   // SRAM port multiplexer (mutually exclusive by FSM state; host/scrub/verify go via BISR)
   always @(*) begin
@@ -487,7 +509,7 @@ module memshield_ctrl #(
                                                 mbist_aborted_q, mbist_seq_q,
                                                 mbist_bg_last_done, mbist_start_rej_q,
                                                 inj_arm_q, mbist_elem,
-                                                scrub_addr_lo, last_err_type_q,
+                                                scrub_addr_ext[3:0], last_err_type_q,
                                                 ue_alert_q, ce_alert_q, scrub_busy_i,
                                                 mbist_fail, mbist_done, mbist_busy};
       {1'b0, CSR_SCRUB_INTERVAL}:  csr_rdata = {16'd0, scrub_interval_q};
@@ -525,6 +547,13 @@ module memshield_ctrl #(
                                                 mbist_bg_last_done, mbist_bg_cur};
       CSR_MBIST_MARCH_CYC:         csr_rdata = mbist_march_cyc;
       CSR_MBIST_INIT_CYC:          csr_rdata = mbist_init_cyc;
+      CSR_SCRUB_CTRL_EXT:          csr_rdata = {adaptive_min_q, 6'd0, adaptive_en_q,
+                                                scrub_high_prio_q, ce_thresh_q};
+      CSR_SCRUB_STAT_EXT:          csr_rdata = {scrub_eff_interval, scrub_addr_ext};
+      CSR_SCRUB_ERR_TRACK:         csr_rdata = {6'd0, repeat_err_flag_q, ce_thresh_hit_q,
+                                                repeat_err_cnt_q, repeat_err_addr_ext};
+      CSR_IRQ_MASK:                csr_rdata = {28'd0, irq_mask_q};
+      CSR_SCRUB_DEFER_MAX:         csr_rdata = {16'd0, scrub_defer_max};
       CSR_VERSION_EXT:             csr_rdata = VERSION_EXT_WORD;
       default:                     csr_rdata = 32'd0;
     endcase
@@ -574,6 +603,15 @@ module memshield_ctrl #(
       bisr_tbl_idx_q        <= 4'd0;
       in_spare_test_q       <= 1'b0;
       verify_logical_q      <= 1'b0;
+      ce_thresh_q           <= 16'd0;
+      scrub_high_prio_q     <= 1'b0;
+      adaptive_en_q         <= 1'b0;
+      adaptive_min_q        <= 8'd1;
+      ce_thresh_hit_q       <= 1'b0;
+      repeat_err_addr_q     <= {ADDR_W{1'b0}};
+      repeat_err_cnt_q      <= 8'd0;
+      repeat_err_flag_q     <= 1'b0;
+      irq_mask_q            <= 4'b1000;
       mbist_start_rej_q     <= 1'b0;
       mbist_aborted_q       <= 1'b0;
       mbist_seq_q           <= 4'd0;
@@ -625,6 +663,13 @@ module memshield_ctrl #(
             end
           end
           {1'b0, CSR_SCRUB_INTERVAL}: scrub_interval_q <= req_wdata[15:0];
+          CSR_SCRUB_CTRL_EXT: begin
+            ce_thresh_q       <= req_wdata[15:0];
+            scrub_high_prio_q <= req_wdata[16];
+            adaptive_en_q     <= req_wdata[17];
+            adaptive_min_q    <= req_wdata[31:24];
+          end
+          CSR_IRQ_MASK: irq_mask_q <= req_wdata[3:0];
           {1'b0, CSR_INJ_MASK_LO}:    inj_mask_q[31:0] <= req_wdata;
           {1'b0, CSR_INJ_MASK_HI}:    inj_mask_q[38:32] <= req_wdata[6:0];
           {1'b0, CSR_INJ_CTRL}: begin
@@ -652,6 +697,9 @@ module memshield_ctrl #(
       if (cmd_clr_alerts) begin
         ce_alert_q            <= 1'b0;
         ue_alert_q            <= 1'b0;
+        ce_thresh_hit_q       <= 1'b0;
+        repeat_err_cnt_q      <= 8'd0;
+        repeat_err_flag_q     <= 1'b0;
         mbist_start_rej_q     <= 1'b0;
         mbist_aborted_q       <= 1'b0;
         last_err_type_q       <= 2'b00;
@@ -668,6 +716,23 @@ module memshield_ctrl #(
         mbist_seq_q       <= mbist_seq_q + 4'd1;
       end else if (cmd_mbist_abort) begin
         mbist_aborted_q   <= 1'b1;
+      end
+
+      // Repeated-address error tracking and CE threshold alert
+      if (err_event_pulse && !cmd_clr_alerts) begin
+        if (repeat_err_cnt_q != 8'd0 && (repeat_err_addr_q == log_addr_q)) begin
+          if (repeat_err_cnt_q != 8'hFF) repeat_err_cnt_q <= repeat_err_cnt_q + 8'd1;
+          repeat_err_flag_q <= 1'b1;
+        end else begin
+          repeat_err_addr_q <= log_addr_q;
+          repeat_err_cnt_q  <= 8'd1;
+          repeat_err_flag_q <= 1'b0;
+        end
+      end
+      if (ce_event_pulse && (ce_thresh_q != 16'd0) && !cmd_clr_alerts) begin
+        if ((ce_cnt_q + 16'd1) >= ce_thresh_q) begin
+          ce_thresh_hit_q <= 1'b1;
+        end
       end
 
       // Controller FSM

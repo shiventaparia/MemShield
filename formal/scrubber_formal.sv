@@ -23,23 +23,31 @@ module scrubber_formal (
   wire [1:0] addr;
   wire       pass_done;
 
+  wire [15:0] eff_interval;
+  wire [15:0] defer_max;
+
   memshield_scrubber #(
     .ADDR_W         (2),
     .SCRUB_MAX_WAIT (MAX_WAIT)
   ) u_dut (
-    .clk        (clk),
-    .rst_n      (rst_n),
-    .scrub_en   (scrub_en),
-    .scrub_once (scrub_once),
-    .pause      (pause),
-    .interval   (interval),
-    .rd_grant   (rd_grant),
-    .step_done  (step_done),
-    .rd_req     (rd_req),
-    .force_req  (force_req),
-    .busy       (busy),
-    .addr       (addr),
-    .pass_done  (pass_done)
+    .clk                   (clk),
+    .rst_n                 (rst_n),
+    .scrub_en              (scrub_en),
+    .scrub_once            (scrub_once),
+    .pause                 (pause),
+    .interval              (interval),
+    .adaptive_en           (1'b0),
+    .adaptive_min_interval (8'd1),
+    .ce_event              (1'b0),
+    .rd_grant              (rd_grant),
+    .step_done             (step_done),
+    .rd_req                (rd_req),
+    .force_req             (force_req),
+    .busy                  (busy),
+    .addr                  (addr),
+    .eff_interval          (eff_interval),
+    .defer_max             (defer_max),
+    .pass_done             (pass_done)
   );
 
   // Track consecutive cycles rd_req was deferred without pause or grant.

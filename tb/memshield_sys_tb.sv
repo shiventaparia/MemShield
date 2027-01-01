@@ -646,6 +646,65 @@ module memshield_sys_tb;
                  "mbist_single_bg6_via_cmd_only");
     end
 
+    // 19. Phase 5: Scrubber priority, adaptive interval, repeat-err, CE threshold & IRQ mask
+    begin : b_scrub_v2
+      reg [31:0] dmax, sstat, strk, ctrl_v;
+      reg [1:0]  oerr;
+      // defer_max recorded from Test 15 continuous-read starvation run
+      req_csr_bank = 1'b1;
+      bus_txn(1'b1, 1'b0, 4'hD, 32'd0, dmax, oerr); // CSR_SCRUB_DEFER_MAX
+      req_csr_bank = 1'b0;
+      check_cond(dmax >= 32'd64, "scrub_defer_max_recorded_64");
+
+      // Configure adaptive_en=1, min=4, ce_thresh=2, scrub_high_prio=0
+      csr_wr(CSR_SCRUB_INTERVAL, 32'd16);
+      csr_wr(CSR_CTRL, 32'h0000_0032); // clr alerts+cnt, demand_scrub=1, scrub_en=0
+      req_csr_bank = 1'b1;
+      bus_txn(1'b1, 1'b1, 4'h8, 32'h0402_0002, ctrl_v, oerr); // min=4, adaptive=1, thresh=2
+      bus_txn(1'b1, 1'b1, 4'hB, 32'h0000_0009, ctrl_v, oerr); // mask_ce=1, mask_bisr_unrep=1
+      req_csr_bank = 1'b0;
+
+      // Two repeated CE hits on word 6 -> repeat_err_flag=1, ce_thresh_hit=1, irq_ce still 1 (thresh unmasked)
+      mem_wr(4'd6, 32'h2244_6688);
+      arm_inj(2'b01, 1'b1, 4'd6, 39'd1 << 4, 6'd0, 1'b0);
+      mem_wr(4'd6, 32'h2244_6688);
+      mem_rd(4'd6, rval, rerr); // CE #1 (demand scrub heals, adaptive halves 16->8)
+      repeat (2) @(posedge clk);
+      arm_inj(2'b01, 1'b1, 4'd6, 39'd1 << 5, 6'd0, 1'b0);
+      mem_wr(4'd6, 32'h2244_6688);
+      mem_rd(4'd6, rval, rerr); // CE #2 (repeat_err_cnt=2, repeat_err_flag=1, ce_thresh_hit=1)
+      repeat (2) @(posedge clk);
+      req_csr_bank = 1'b1;
+      bus_txn(1'b1, 1'b0, 4'h9, 32'd0, sstat, oerr); // CSR_SCRUB_STAT_EXT
+      bus_txn(1'b1, 1'b0, 4'hA, 32'd0, strk, oerr);  // CSR_SCRUB_ERR_TRACK
+      req_csr_bank = 1'b0;
+      check_cond(sstat[31:16] === 16'd4 && strk[15:0] === 16'd6 &&
+                 strk[23:16] === 8'd2 && strk[24] === 1'b1 && strk[25] === 1'b1 &&
+                 irq_ce === 1'b1,
+                 "scrub_adaptive_repeat_thresh_ok");
+
+      // Masking ce_thresh too (mask_ce=1, mask_ce_thresh=1) drops irq_ce to 0
+      req_csr_bank = 1'b1;
+      bus_txn(1'b1, 1'b1, 4'hB, 32'h0000_000D, ctrl_v, oerr);
+      req_csr_bank = 1'b0;
+      check_cond(irq_ce === 1'b0, "irq_mask_suppresses_ce_irq");
+
+      // Clean full pass relaxes adaptive effective interval back upward (4 -> 8)
+      csr_wr(CSR_CTRL, 32'h0000_0029); // clr_alerts, scrub_once=1, scrub_en=1, demand=0
+      repeat (160) @(posedge clk);
+      req_csr_bank = 1'b1;
+      bus_txn(1'b1, 1'b0, 4'h9, 32'd0, sstat, oerr);
+      req_csr_bank = 1'b0;
+      check_cond(sstat[31:16] >= 16'd8, "scrub_adaptive_relaxes_on_clean");
+
+      // Restore defaults
+      req_csr_bank = 1'b1;
+      bus_txn(1'b1, 1'b1, 4'h8, 32'd0, ctrl_v, oerr);
+      bus_txn(1'b1, 1'b1, 4'hB, 32'h0000_0008, ctrl_v, oerr);
+      req_csr_bank = 1'b0;
+      csr_wr(CSR_CTRL, 32'h0000_0032);
+    end
+
     $display("SUMMARY: memshield_sys passed=%0d failed=%0d", pass_cnt, fail_cnt);
     if (fail_cnt != 0) $fatal(1, "System testbench failed");
     $finish;

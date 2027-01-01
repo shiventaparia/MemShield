@@ -23,6 +23,9 @@ module memshield_scrubber #(
   input  wire              scrub_once,
   input  wire              pause,
   input  wire [15:0]       interval,
+  input  wire              adaptive_en,
+  input  wire [7:0]        adaptive_min_interval,
+  input  wire              ce_event,
   input  wire              rd_grant,
   input  wire              step_done,
 
@@ -30,6 +33,8 @@ module memshield_scrubber #(
   output wire              force_req,
   output wire              busy,
   output wire [ADDR_W-1:0] addr,
+  output wire [15:0]       eff_interval,
+  output wire [15:0]       defer_max,
   output reg               pass_done
 );
 
@@ -41,27 +46,49 @@ module memshield_scrubber #(
   reg [ADDR_W-1:0] addr_q;
   reg [15:0]       timer_q;
   reg [15:0]       defer_cnt_q;
+  reg [15:0]       defer_max_q;
+  reg [15:0]       eff_interval_q;
+  reg              pass_had_ce_q;
   reg              once_q;
   reg              waiting_q;
 
+  wire [15:0] min_iv_ext   = {8'd0, adaptive_min_interval};
+  wire [15:0] active_iv    = adaptive_en ? eff_interval_q : interval;
   wire active_mode = once_q || scrub_en;
   wire timer_ready = once_q || (timer_q == 16'd0);
 
-  assign rd_req    = !pause && !waiting_q && active_mode && timer_ready;
-  assign force_req = rd_req && (defer_cnt_q >= MAX_WAIT_LP);
-  assign busy      = waiting_q || once_q;
-  assign addr      = addr_q;
+  assign rd_req       = !pause && !waiting_q && active_mode && timer_ready;
+  assign force_req    = rd_req && (defer_cnt_q >= MAX_WAIT_LP);
+  assign busy         = waiting_q || once_q;
+  assign addr         = addr_q;
+  assign eff_interval = active_iv;
+  assign defer_max    = defer_max_q;
 
   always @(posedge clk) begin
     if (!rst_n) begin
-      addr_q      <= ZERO_ADDR;
-      timer_q     <= 16'd16;
-      defer_cnt_q <= 16'd0;
-      once_q      <= 1'b0;
-      waiting_q   <= 1'b0;
-      pass_done   <= 1'b0;
+      addr_q         <= ZERO_ADDR;
+      timer_q        <= 16'd16;
+      defer_cnt_q    <= 16'd0;
+      defer_max_q    <= 16'd0;
+      eff_interval_q <= 16'd16;
+      pass_had_ce_q  <= 1'b0;
+      once_q         <= 1'b0;
+      waiting_q      <= 1'b0;
+      pass_done      <= 1'b0;
     end else begin
       pass_done <= 1'b0;
+
+      if (!adaptive_en) begin
+        eff_interval_q <= interval;
+        pass_had_ce_q  <= 1'b0;
+      end else if (ce_event) begin
+        pass_had_ce_q <= 1'b1;
+        if ((eff_interval_q >> 1) <= min_iv_ext) eff_interval_q <= min_iv_ext;
+        else eff_interval_q <= eff_interval_q >> 1;
+        if ((timer_q > min_iv_ext) && (timer_q > (eff_interval_q >> 1))) begin
+          timer_q <= ((eff_interval_q >> 1) <= min_iv_ext) ? min_iv_ext : (eff_interval_q >> 1);
+        end
+      end
 
       if (scrub_once && !once_q) begin
         once_q <= 1'b1;
@@ -74,6 +101,9 @@ module memshield_scrubber #(
         defer_cnt_q <= 16'd0;
       end else if (defer_cnt_q < MAX_WAIT_LP) begin
         defer_cnt_q <= defer_cnt_q + 16'd1;
+        if ((defer_cnt_q + 16'd1) > defer_max_q) begin
+          defer_max_q <= defer_cnt_q + 16'd1;
+        end
       end
 
       if (pause) begin
@@ -85,17 +115,25 @@ module memshield_scrubber #(
             addr_q    <= ZERO_ADDR;
             pass_done <= 1'b1;
             once_q    <= 1'b0;
-            timer_q   <= interval;
+            if (adaptive_en && !pass_had_ce_q && !ce_event) begin
+              if (eff_interval_q >= (interval >> 1)) eff_interval_q <= interval;
+              else eff_interval_q <= (eff_interval_q == 16'd0) ? 16'd1 : (eff_interval_q << 1);
+              timer_q <= (eff_interval_q >= (interval >> 1)) ? interval
+                       : ((eff_interval_q == 16'd0) ? 16'd1 : (eff_interval_q << 1));
+            end else begin
+              timer_q <= active_iv;
+            end
+            pass_had_ce_q <= 1'b0;
           end else begin
             addr_q  <= addr_q + ONE_ADDR;
-            timer_q <= once_q ? 16'd0 : interval;
+            timer_q <= once_q ? 16'd0 : active_iv;
           end
         end
       end else if (rd_grant) begin
         waiting_q <= 1'b1;
       end else if (scrub_en && !once_q && (timer_q != 16'd0)) begin
-        if (timer_q > interval) begin
-          timer_q <= interval;
+        if (timer_q > active_iv) begin
+          timer_q <= active_iv;
         end else begin
           timer_q <= timer_q - 16'd1;
         end
