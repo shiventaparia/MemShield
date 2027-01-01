@@ -27,6 +27,9 @@ module memshield_mbist #(
   input  wire              clr_status,
   input  wire [2:0]        bg_sel,
   input  wire              all_bg_en,
+  input  wire              range_en,
+  input  wire [ADDR_W-1:0] range_base,
+  input  wire [ADDR_W-1:0] range_last,
 
   // SRAM interface (active while busy == 1'b1)
   output wire              sram_req,
@@ -44,6 +47,8 @@ module memshield_mbist #(
   output wire [2:0]        fail_elem,
   output wire [DATA_W-1:0] fail_mask,
   output wire [11:0]       fail_cnt,
+  output wire              fail_pulse,
+  output wire [ADDR_W-1:0] fail_pulse_addr,
   output wire [2:0]        bg_cur,
   output wire [2:0]        bg_last_done,
   output wire              bg_all_done,
@@ -83,6 +88,8 @@ module memshield_mbist #(
 
   localparam [2:0] LAST_BG = (NUM_BG > 7) ? 3'd6 : (NUM_BG[2:0] - 3'd1);
 
+  reg [ADDR_W-1:0] min_addr_q;
+  reg [ADDR_W-1:0] max_addr_q;
   reg [2:0]        bg_sel_q;
   reg              all_bg_q;
   reg [2:0]        bg_last_done_q;
@@ -134,6 +141,8 @@ module memshield_mbist #(
   assign fail_elem  = fail_elem_q;
   assign fail_mask       = fail_mask_q;
   assign fail_cnt        = fail_cnt_q;
+  assign fail_pulse      = (state_q == BIST_CHECK) && has_err;
+  assign fail_pulse_addr = addr_q;
   assign bg_cur          = bg_sel_q;
   assign bg_last_done    = bg_last_done_q;
   assign bg_all_done     = bg_all_done_q;
@@ -152,7 +161,9 @@ module memshield_mbist #(
       state_q     <= BIST_IDLE;
       elem_q      <= ELEM_M0;
       addr_q      <= ZERO_ADDR;
-      bg_sel_q        <= 3'd0;
+      min_addr_q  <= ZERO_ADDR;
+      max_addr_q  <= LAST_ADDR;
+      bg_sel_q    <= 3'd0;
       all_bg_q        <= 1'b0;
       bg_last_done_q  <= 3'd0;
       bg_all_done_q   <= 1'b0;
@@ -178,7 +189,7 @@ module memshield_mbist #(
         if (march_cyc_q != 32'hFFFF_FFFF) march_cyc_q <= march_cyc_q + 32'd1;
         state_q <= BIST_WRITE;
         elem_q  <= ELEM_CLR;
-        addr_q  <= ZERO_ADDR;
+        addr_q  <= min_addr_q;
       end
     end else begin
       if (state_q != BIST_IDLE) begin
@@ -204,7 +215,9 @@ module memshield_mbist #(
           if (start) begin
             state_q         <= BIST_WRITE;
             elem_q          <= ELEM_M0;
-            addr_q          <= ZERO_ADDR;
+            min_addr_q      <= range_en ? range_base : ZERO_ADDR;
+            max_addr_q      <= range_en ? range_last : LAST_ADDR;
+            addr_q          <= range_en ? range_base : ZERO_ADDR;
             bg_sel_q        <= all_bg_en ? 3'd0 : ((bg_sel <= LAST_BG) ? bg_sel : 3'd0);
             all_bg_q        <= all_bg_en;
             bg_all_done_q   <= 1'b0;
@@ -242,17 +255,17 @@ module memshield_mbist #(
           end
 
           if (elem_q == ELEM_M5) begin
-            if (addr_q == LAST_ADDR) begin
+            if (addr_q == max_addr_q) begin
               if (all_bg_q && (bg_sel_q < LAST_BG)) begin
                 // Advance to next background in sequential 7-BG sweep
                 bg_sel_q <= bg_sel_q + 3'd1;
                 elem_q   <= ELEM_M0;
-                addr_q   <= ZERO_ADDR;
+                addr_q   <= min_addr_q;
                 state_q  <= BIST_WRITE;
               end else begin
                 // Sweep all addresses to valid SECDED(39,32) zero codeword before releasing busy
                 elem_q  <= ELEM_CLR;
-                addr_q  <= ZERO_ADDR;
+                addr_q  <= min_addr_q;
                 state_q <= BIST_WRITE;
               end
             end else begin
@@ -267,16 +280,16 @@ module memshield_mbist #(
 
         BIST_WRITE: begin
           if (elem_q == ELEM_M0) begin
-            if (addr_q == LAST_ADDR) begin
+            if (addr_q == max_addr_q) begin
               elem_q  <= ELEM_M1;
-              addr_q  <= ZERO_ADDR;
+              addr_q  <= min_addr_q;
               state_q <= BIST_READ;
             end else begin
               addr_q  <= addr_q + ONE_ADDR;
               state_q <= BIST_WRITE;
             end
           end else if (elem_q == ELEM_CLR) begin
-            if (addr_q == LAST_ADDR) begin
+            if (addr_q == max_addr_q) begin
               state_q     <= BIST_IDLE;
               elem_q      <= ELEM_M0;
               addr_q      <= ZERO_ADDR;
@@ -292,13 +305,13 @@ module memshield_mbist #(
               state_q <= BIST_WRITE;
             end
           end else if (dir_down) begin
-            if (addr_q == ZERO_ADDR) begin
+            if (addr_q == min_addr_q) begin
               if (elem_q == ELEM_M3) begin
                 elem_q  <= ELEM_M4;
-                addr_q  <= LAST_ADDR;
+                addr_q  <= max_addr_q;
               end else begin
                 elem_q  <= ELEM_M5;
-                addr_q  <= ZERO_ADDR;
+                addr_q  <= min_addr_q;
               end
             end else begin
               addr_q <= addr_q - ONE_ADDR;
@@ -306,13 +319,13 @@ module memshield_mbist #(
             state_q <= BIST_READ;
           end else begin
             // Elements M1 and M2 advance upward.
-            if (addr_q == LAST_ADDR) begin
+            if (addr_q == max_addr_q) begin
               if (elem_q == ELEM_M1) begin
                 elem_q  <= ELEM_M2;
-                addr_q  <= ZERO_ADDR;
+                addr_q  <= min_addr_q;
               end else begin
                 elem_q  <= ELEM_M3;
-                addr_q  <= LAST_ADDR;
+                addr_q  <= max_addr_q;
               end
             end else begin
               addr_q <= addr_q + ONE_ADDR;

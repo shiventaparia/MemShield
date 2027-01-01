@@ -21,7 +21,8 @@
 
 module memshield_ctrl #(
   parameter integer ADDR_W         = 4,
-  parameter integer SCRUB_MAX_WAIT = 64
+  parameter integer SCRUB_MAX_WAIT = 64,
+  parameter integer NUM_SPARES     = 2
 ) (
   input  wire              clk,
   input  wire              rst_n,
@@ -49,14 +50,19 @@ module memshield_ctrl #(
   output wire              mbist_fail,
 
   // Single-port 39-bit SRAM interface (1-cycle synchronous read latency)
-  output reg               sram_req,
-  output reg               sram_we,
-  output reg  [ADDR_W-1:0] sram_addr,
-  output reg  [38:0]       sram_wdata,
-  input  wire [38:0]       sram_rdata
+  output reg                   sram_req,
+  output reg                   sram_we,
+  output reg  [((NUM_SPARES > 0) ? $clog2((1 << ADDR_W) + NUM_SPARES) : ADDR_W)-1:0] sram_addr,
+  output reg  [38:0]           sram_wdata,
+  input  wire [38:0]           sram_rdata
 );
 
-  localparam integer DEPTH = (1 << ADDR_W);
+  localparam integer DEPTH      = (1 << ADDR_W);
+  localparam integer PHY_DEPTH  = DEPTH + NUM_SPARES;
+  localparam integer PHY_ADDR_W = (NUM_SPARES > 0) ? $clog2(PHY_DEPTH) : ADDR_W;
+  localparam [PHY_ADDR_W-1:0] MAIN_LAST_PHY  = DEPTH[PHY_ADDR_W-1:0] - {{(PHY_ADDR_W-1){1'b0}}, 1'b1};
+  localparam [PHY_ADDR_W-1:0] SPARE_BASE_PHY = DEPTH[PHY_ADDR_W-1:0];
+  localparam [PHY_ADDR_W-1:0] SPARE_LAST_PHY = PHY_DEPTH[PHY_ADDR_W-1:0] - {{(PHY_ADDR_W-1){1'b0}}, 1'b1};
 
   // Controller FSM states
   localparam [2:0] ST_IDLE         = 3'd0;
@@ -86,6 +92,10 @@ module memshield_ctrl #(
   localparam [3:0] CSR_RAW_ECC_LAST    = 4'hF;
 
   // Extended CSR bank 1 ({req_csr_bank, req_addr[3:0]} -> 5'h10..5'h1F; AXI 0x1080..0x10BC)
+  localparam [4:0] CSR_BISR_CTRL       = 5'h10;
+  localparam [4:0] CSR_BISR_STATUS     = 5'h11;
+  localparam [4:0] CSR_BISR_ENTRY      = 5'h12;
+  localparam [4:0] CSR_BISR_CAPS       = 5'h13;
   localparam [4:0] CSR_MBIST_CTRL_EXT  = 5'h14;
   localparam [4:0] CSR_MBIST_STAT_EXT  = 5'h15;
   localparam [4:0] CSR_MBIST_MARCH_CYC = 5'h16;
@@ -139,14 +149,22 @@ module memshield_ctrl #(
 
   // Pipeline / write-back holding registers (pre-decoded read-path fault match
   // keeps 16-bit address compare and 39-bit shift off the SRAM->SECDED critical path)
-  reg [ADDR_W-1:0] sram_addr_q;
-  reg              sa_addr_hit_q;
-  reg              inj_rd_match_q;
-  reg [ADDR_W-1:0] wb_addr_q;
-  reg [31:0]       wb_data_q;
-  reg              wb_is_fix_q;
-  reg [31:0]       rmw_wdata_q;
-  reg [3:0]        rmw_wstrb_q;
+  reg [PHY_ADDR_W-1:0] sram_addr_q;
+  reg [ADDR_W-1:0]     log_addr_q;
+  reg                  sa_addr_hit_q;
+  reg                  inj_rd_match_q;
+  reg [PHY_ADDR_W-1:0] wb_addr_q;
+  reg [31:0]           wb_data_q;
+  reg                  wb_is_fix_q;
+  reg [31:0]           rmw_wdata_q;
+  reg [3:0]            rmw_wstrb_q;
+
+  // BISR configuration and active MBIST test mode registers
+  reg                  bisr_en_q;
+  reg                  bisr_auto_alloc_q;
+  reg [3:0]            bisr_tbl_idx_q;
+  reg                  in_spare_test_q;
+  reg                  verify_logical_q;
 
   // MBIST command-tracking state (prevents overlapping start false-pass)
   reg              mbist_start_rej_q;
@@ -154,9 +172,16 @@ module memshield_ctrl #(
   reg [3:0]        mbist_seq_q;
 
   // Zero-extended helper buses for fixed-width CSR fields
-  wire [15:0] req_addr_ext      = {{(16-ADDR_W){1'b0}}, req_addr};
   wire [15:0] last_err_addr_ext = {{(16-ADDR_W){1'b0}}, last_err_addr_q};
-  wire [4:0]  csr_addr_ext      = {req_csr_bank, req_addr_ext[3:0]};
+  wire [3:0]  csr_low;
+  generate
+    if (ADDR_W >= 4) begin : g_csr_lo_ge4
+      assign csr_low = req_addr[3:0];
+    end else begin : g_csr_lo_lt4
+      assign csr_low = {{(4-ADDR_W){1'b0}}, req_addr};
+    end
+  endgenerate
+  wire [4:0]  csr_addr_ext      = {req_csr_bank, csr_low};
 
   // Handshake classification (scrubber force_req temporarily preempts ST_IDLE)
   wire scrub_rd_req;
@@ -180,12 +205,18 @@ module memshield_ctrl #(
   // Single-cycle CSR command pulses
   // Allow back-to-back mbist_start on the 1-cycle ST_MBIST exit edge (!mbist_busy)
   // so a fast host polling mbist_done && !mbist_busy can never drop a restart.
-  // Reject overlapping mbist_start requests while mbist_busy==1 with rsp_err=2'b10.
+  // Reject overlapping mbist_start / verify_start / test_spares while mbist_busy==1 with rsp_err=2'b10.
   wire is_csr_ctrl      = (csr_addr_ext == {1'b0, CSR_CTRL});
-  wire mbist_start_req  = csr_wr && is_csr_ctrl && req_wdata[2];
+  wire is_csr_bisr_ctrl = (csr_addr_ext == CSR_BISR_CTRL);
+  wire cmd_bisr_clr     = csr_wr && is_csr_bisr_ctrl && req_wdata[2];
+  wire req_mbist_raw    = csr_wr && is_csr_ctrl && req_wdata[2];
+  wire req_mbist_verify = csr_wr && is_csr_bisr_ctrl && req_wdata[5] && (NUM_SPARES > 0);
+  wire req_mbist_spare  = csr_wr && is_csr_bisr_ctrl && req_wdata[6] && (NUM_SPARES > 0);
+  wire mbist_start_req  = req_mbist_raw || req_mbist_verify || req_mbist_spare;
   wire mbist_start_can  = (state_q == ST_IDLE) || ((state_q == ST_MBIST) && !mbist_busy);
   wire cmd_mbist_start  = mbist_start_req && mbist_start_can;
   wire cmd_mbist_rej    = mbist_start_req && !mbist_start_can;
+  wire cmd_spare_start  = req_mbist_spare && mbist_start_can;
   wire cmd_scrub_once   = csr_wr && is_csr_ctrl && req_wdata[3] && !cmd_mbist_rej;
   wire cmd_clr_counters = csr_wr && is_csr_ctrl && req_wdata[4] && !cmd_mbist_rej;
   wire cmd_clr_alerts   = csr_wr && is_csr_ctrl && req_wdata[5] && !cmd_mbist_rej;
@@ -198,10 +229,58 @@ module memshield_ctrl #(
   wire [6:0]  dec_syndrome_o;
   wire [1:0]  dec_err_o;
 
-  // Fault injection matching (read-path hit/mask are pre-registered at read launch)
-  wire inj_wr_match = !inj_addr_match_q || (req_addr_ext == inj_addr_q);
+  // MBIST wires (physical address width covers main array + spares)
+  wire                  mbist_sram_req;
+  wire                  mbist_sram_we;
+  wire [PHY_ADDR_W-1:0] mbist_sram_addr;
+  wire [38:0]           mbist_sram_wdata;
+  wire [2:0]            mbist_elem;
+  wire [PHY_ADDR_W-1:0] mbist_fail_addr;
+  wire [2:0]            mbist_fail_elem;
+  wire [38:0]           mbist_fail_mask;
+  wire [11:0]           mbist_fail_cnt;
+  wire                  mbist_fail_pulse;
+  wire [PHY_ADDR_W-1:0] mbist_fail_pulse_addr;
+  wire [2:0]            mbist_bg_cur;
+  wire [2:0]            mbist_bg_last_done;
+  wire                  mbist_bg_all_done;
+  wire [6:0]            mbist_bg_fail_mask;
+  wire [2:0]            mbist_first_fail_bg;
+  wire [31:0]           mbist_march_cyc;
+  wire [31:0]           mbist_init_cyc;
+
+  // BISR wires (logical -> physical translation, BIRA allocation & metadata parity)
+  wire [ADDR_W-1:0]     bisr_log_addr = (state_q == ST_MBIST) ? mbist_sram_addr[ADDR_W-1:0] :
+                                        (host_mem_wr || host_mem_rd) ? req_addr : scrub_addr;
+  wire                  bisr_bypass   = (state_q == ST_MBIST) && !verify_logical_q;
+  wire [PHY_ADDR_W-1:0] bisr_phy_addr;
+  wire                  bisr_remapped_w;
+  wire                  bisr_spares_tested, bisr_spares_pass, bisr_repairable;
+  wire                  bisr_unrepairable, bisr_spare_exhausted, bisr_tbl_parity_err;
+  wire                  bisr_post_repair_verified;
+  wire [3:0]            bisr_spares_healthy, bisr_spares_used;
+  wire [3:0]            bisr_defects_det, bisr_defects_unrep, bisr_spare_bad_mask;
+  wire [31:0]           bisr_entry_rdata;
+
+  wire [PHY_ADDR_W-1:0] mbist_eff_addr = (verify_logical_q && !in_spare_test_q)
+                                         ? bisr_phy_addr : mbist_sram_addr;
+  wire [15:0] bisr_phy_addr_ext   = {{(16-PHY_ADDR_W){1'b0}}, bisr_phy_addr};
+  wire [15:0] mbist_fail_addr_ext = {{(16-PHY_ADDR_W){1'b0}}, mbist_fail_addr};
+  wire [15:0] mbist_sram_addr_ext = {{(16-PHY_ADDR_W){1'b0}}, mbist_eff_addr};
+  wire [3:0]  scrub_addr_lo;
+  generate
+    if (ADDR_W >= 4) begin : g_scr_lo_ge4
+      assign scrub_addr_lo = scrub_addr[3:0];
+    end else begin : g_scr_lo_lt4
+      assign scrub_addr_lo = {{(4-ADDR_W){1'b0}}, scrub_addr};
+    end
+  endgenerate
+
+  // Fault injection matching (matches PHYSICAL addresses on writes, reads, RMW, scrub, MBIST)
+  wire inj_wr_match = !inj_addr_match_q || (bisr_phy_addr_ext == inj_addr_q);
   wire inj_wr_fire  = host_mem_wr_full && inj_arm_q && (inj_mode_q == INJ_WR_ONCE) && inj_wr_match;
 
+  // Single shared OpenTitan SECDED(39,32) encoder and decoder
   wire sa_active    = inj_arm_q && (inj_mode_q == INJ_STUCK_AT) && inj_bit_valid_q && sa_addr_hit_q;
   wire [38:0] sram_rdata_sa = sa_active ? (inj_sa_val_q ? (sram_rdata | sa_bit_mask_q)
                                                         : (sram_rdata & ~sa_bit_mask_q))
@@ -219,33 +298,9 @@ module memshield_ctrl #(
     rmw_wstrb_q[0] ? rmw_wdata_q[7:0]   : dec_data_o[7:0]
   };
 
-  // Scrubber completes on clean/UE read, or after write-back on CE
   wire scrub_step_done = ((state_q == ST_SCRUB_WAIT) && (dec_err_o != 2'b01)) ||
                          (state_q == ST_SCRUB_WB);
 
-  // MBIST wires
-  wire              mbist_sram_req;
-  wire              mbist_sram_we;
-  wire [ADDR_W-1:0] mbist_sram_addr;
-  wire [38:0]       mbist_sram_wdata;
-  wire [2:0]        mbist_elem;
-  wire [ADDR_W-1:0] mbist_fail_addr;
-  wire [2:0]        mbist_fail_elem;
-  wire [38:0]       mbist_fail_mask;
-  wire [11:0]       mbist_fail_cnt;
-  wire [2:0]        mbist_bg_cur;
-  wire [2:0]        mbist_bg_last_done;
-  wire              mbist_bg_all_done;
-  wire [6:0]        mbist_bg_fail_mask;
-  wire [2:0]        mbist_first_fail_bg;
-  wire [31:0]       mbist_march_cyc;
-  wire [31:0]       mbist_init_cyc;
-
-  wire [15:0] mbist_fail_addr_ext = {{(16-ADDR_W){1'b0}}, mbist_fail_addr};
-  wire [15:0] mbist_sram_addr_ext = {{(16-ADDR_W){1'b0}}, mbist_sram_addr};
-  wire [15:0] scrub_addr_ext      = {{(16-ADDR_W){1'b0}}, scrub_addr};
-
-  // Single shared OpenTitan SECDED(39,32) encoder and decoder
   assign enc_data_i = ((state_q == ST_DEMAND_WB) || (state_q == ST_SCRUB_WB))
                       ? wb_data_q
                       : req_wdata;
@@ -263,8 +318,18 @@ module memshield_ctrl #(
   );
 
   // March C- MBIST engine (operates on raw 39-bit codewords, 7 backgrounds)
+  wire [PHY_ADDR_W-1:0] mbist_range_base = req_mbist_spare ? SPARE_BASE_PHY : {PHY_ADDR_W{1'b0}};
+  wire [PHY_ADDR_W-1:0] mbist_range_last = req_mbist_spare ? SPARE_LAST_PHY : MAIN_LAST_PHY;
+  wire                  mbist_all_bg_arg = req_mbist_spare ? 1'b0 : mbist_all_bg_q;
+
+  wire bisr_spare_done_pulse  = (state_q == ST_MBIST) && !mbist_busy &&
+                                in_spare_test_q && mbist_done && !mbist_aborted_q;
+  wire bisr_verify_pass_pulse = (state_q == ST_MBIST) && !mbist_busy &&
+                                verify_logical_q && !in_spare_test_q && mbist_done &&
+                                !mbist_fail && !mbist_aborted_q;
+
   memshield_mbist #(
-    .ADDR_W (ADDR_W),
+    .ADDR_W (PHY_ADDR_W),
     .DATA_W (39),
     .NUM_BG (7)
   ) u_mbist (
@@ -273,8 +338,11 @@ module memshield_ctrl #(
     .start           (cmd_mbist_start),
     .abort           (cmd_mbist_abort),
     .clr_status      (cmd_clr_alerts),
-    .bg_sel          (req_wdata[31] ? mbist_bg_sel_q : {1'b0, req_wdata[8:7]}),
-    .all_bg_en       (mbist_all_bg_q),
+    .bg_sel          ((req_mbist_raw && !req_wdata[31]) ? {1'b0, req_wdata[8:7]} : mbist_bg_sel_q),
+    .all_bg_en       (mbist_all_bg_arg),
+    .range_en        (1'b1),
+    .range_base      (mbist_range_base),
+    .range_last      (mbist_range_last),
     .sram_req        (mbist_sram_req),
     .sram_we         (mbist_sram_we),
     .sram_addr       (mbist_sram_addr),
@@ -288,6 +356,8 @@ module memshield_ctrl #(
     .fail_elem       (mbist_fail_elem),
     .fail_mask       (mbist_fail_mask),
     .fail_cnt        (mbist_fail_cnt),
+    .fail_pulse      (mbist_fail_pulse),
+    .fail_pulse_addr (mbist_fail_pulse_addr),
     .bg_cur          (mbist_bg_cur),
     .bg_last_done    (mbist_bg_last_done),
     .bg_all_done     (mbist_bg_all_done),
@@ -295,6 +365,43 @@ module memshield_ctrl #(
     .first_fail_bg   (mbist_first_fail_bg),
     .march_cyc       (mbist_march_cyc),
     .init_cyc        (mbist_init_cyc)
+  );
+
+  // Word-level BISR / BIRA engine (volatile parity-protected spare-word mapping)
+  memshield_bisr #(
+    .ADDR_W     (ADDR_W),
+    .NUM_SPARES (NUM_SPARES),
+    .PHY_ADDR_W (PHY_ADDR_W)
+  ) u_bisr (
+    .clk                    (clk),
+    .rst_n                  (rst_n),
+    .bisr_en                (bisr_en_q),
+    .bisr_clr               (cmd_bisr_clr),
+    .auto_alloc             (bisr_auto_alloc_q),
+    .bypass                 (bisr_bypass),
+    .tbl_idx                (bisr_tbl_idx_q),
+    .spare_test_start       (cmd_spare_start),
+    .spare_test_done        (bisr_spare_done_pulse),
+    .verify_done_pass       (bisr_verify_pass_pulse),
+    .mbist_fail_pulse       (mbist_fail_pulse),
+    .mbist_fail_addr        (mbist_fail_pulse_addr),
+    .in_spare_test          (in_spare_test_q),
+    .log_addr               (bisr_log_addr),
+    .phy_addr               (bisr_phy_addr),
+    .remapped               (bisr_remapped_w),
+    .spares_tested          (bisr_spares_tested),
+    .spares_pass            (bisr_spares_pass),
+    .repairable             (bisr_repairable),
+    .unrepairable           (bisr_unrepairable),
+    .spare_exhausted        (bisr_spare_exhausted),
+    .tbl_parity_err         (bisr_tbl_parity_err),
+    .post_repair_verified   (bisr_post_repair_verified),
+    .spares_healthy_cnt     (bisr_spares_healthy),
+    .spares_used_cnt        (bisr_spares_used),
+    .defects_detected_cnt   (bisr_defects_det),
+    .defects_unrepaired_cnt (bisr_defects_unrep),
+    .spare_bad_mask         (bisr_spare_bad_mask),
+    .entry_rdata            (bisr_entry_rdata)
   );
 
   // Background scrubber scheduler
@@ -321,11 +428,11 @@ module memshield_ctrl #(
   assign irq_ce = ce_alert_q;
   assign irq_ue = ue_alert_q;
 
-  // SRAM port multiplexer (mutually exclusive by FSM state)
+  // SRAM port multiplexer (mutually exclusive by FSM state; host/scrub/verify go via BISR)
   always @(*) begin
     sram_req   = 1'b0;
     sram_we    = 1'b0;
-    sram_addr  = {ADDR_W{1'b0}};
+    sram_addr  = {PHY_ADDR_W{1'b0}};
     sram_wdata = 39'd0;
 
     case (state_q)
@@ -333,16 +440,16 @@ module memshield_ctrl #(
         if (host_mem_wr_full) begin
           sram_req   = 1'b1;
           sram_we    = 1'b1;
-          sram_addr  = req_addr;
+          sram_addr  = bisr_phy_addr;
           sram_wdata = inj_wr_fire ? (enc_data_o ^ inj_mask_q) : enc_data_o;
         end else if (host_mem_rd || host_mem_wr_rmw) begin
           sram_req   = 1'b1;
           sram_we    = 1'b0;
-          sram_addr  = req_addr;
+          sram_addr  = bisr_phy_addr;
         end else if (scrub_rd_grant) begin
           sram_req   = 1'b1;
           sram_we    = 1'b0;
-          sram_addr  = scrub_addr;
+          sram_addr  = bisr_phy_addr;
         end
       end
 
@@ -356,14 +463,14 @@ module memshield_ctrl #(
       ST_MBIST: begin
         sram_req   = mbist_sram_req;
         sram_we    = mbist_sram_we;
-        sram_addr  = mbist_sram_addr;
+        sram_addr  = mbist_eff_addr;
         sram_wdata = mbist_sram_wdata;
       end
 
       default: begin
         sram_req   = 1'b0;
         sram_we    = 1'b0;
-        sram_addr  = {ADDR_W{1'b0}};
+        sram_addr  = {PHY_ADDR_W{1'b0}};
         sram_wdata = 39'd0;
       end
     endcase
@@ -375,10 +482,12 @@ module memshield_ctrl #(
     case (csr_addr_ext)
       {1'b0, CSR_CTRL}:            csr_rdata = {23'd0, mbist_bg_sel_q[1:0], 5'd0,
                                                 demand_scrub_en_q, scrub_en_q};
-      {1'b0, CSR_STATUS}:          csr_rdata = {7'd0, mbist_aborted_q, mbist_seq_q,
+      {1'b0, CSR_STATUS}:          csr_rdata = {3'd0, bisr_remapped_w, bisr_en_q,
+                                                bisr_unrepairable, bisr_repairable,
+                                                mbist_aborted_q, mbist_seq_q,
                                                 mbist_bg_last_done, mbist_start_rej_q,
                                                 inj_arm_q, mbist_elem,
-                                                scrub_addr_ext[3:0], last_err_type_q,
+                                                scrub_addr_lo, last_err_type_q,
                                                 ue_alert_q, ce_alert_q, scrub_busy_i,
                                                 mbist_fail, mbist_done, mbist_busy};
       {1'b0, CSR_SCRUB_INTERVAL}:  csr_rdata = {16'd0, scrub_interval_q};
@@ -398,8 +507,19 @@ module memshield_ctrl #(
       {1'b0, CSR_VERSION}:         csr_rdata = VERSION_WORD;
       {1'b0, CSR_CONFIG}:          csr_rdata = {8'd7, 8'd32, DEPTH[15:0]};
       {1'b0, CSR_RAW_ECC_LAST}:    csr_rdata = {25'd0, raw_ecc_last_q};
+      CSR_BISR_CTRL:               csr_rdata = {20'd0, bisr_tbl_idx_q, 6'd0,
+                                                bisr_auto_alloc_q, bisr_en_q};
+      CSR_BISR_STATUS:             csr_rdata = {bisr_spare_bad_mask, bisr_defects_unrep,
+                                                bisr_defects_det, bisr_spares_used,
+                                                bisr_spares_healthy, NUM_SPARES[3:0],
+                                                bisr_post_repair_verified, bisr_tbl_parity_err,
+                                                bisr_spare_exhausted, bisr_unrepairable,
+                                                bisr_repairable, bisr_spares_pass,
+                                                bisr_spares_tested, bisr_en_q};
+      CSR_BISR_ENTRY:              csr_rdata = bisr_entry_rdata;
+      CSR_BISR_CAPS:               csr_rdata = {6'd0, 1'b1, 1'b0, PHY_ADDR_W[7:0], 8'd0, NUM_SPARES[7:0]};
       CSR_MBIST_CTRL_EXT:          csr_rdata = {28'd0, mbist_all_bg_q, mbist_bg_sel_q};
-      CSR_MBIST_STAT_EXT:          csr_rdata = {8'd0, mbist_aborted_q, (mbist_elem == 3'd6),
+      CSR_MBIST_STAT_EXT:          csr_rdata = {7'd0, verify_logical_q, mbist_aborted_q, (mbist_elem == 3'd6),
                                                 mbist_first_fail_bg, mbist_bg_fail_mask,
                                                 mbist_seq_q, mbist_start_rej_q, mbist_bg_all_done,
                                                 mbist_bg_last_done, mbist_bg_cur};
@@ -440,14 +560,20 @@ module memshield_ctrl #(
       inj_sa_val_q          <= 1'b0;
       inj_bit_valid_q       <= 1'b1;
       sa_bit_mask_q         <= 39'd1;
-      sram_addr_q           <= {ADDR_W{1'b0}};
+      sram_addr_q           <= {PHY_ADDR_W{1'b0}};
+      log_addr_q            <= {ADDR_W{1'b0}};
       sa_addr_hit_q         <= 1'b0;
       inj_rd_match_q        <= 1'b0;
-      wb_addr_q             <= {ADDR_W{1'b0}};
+      wb_addr_q             <= {PHY_ADDR_W{1'b0}};
       wb_data_q             <= 32'd0;
       wb_is_fix_q           <= 1'b0;
       rmw_wdata_q           <= 32'd0;
       rmw_wstrb_q           <= 4'd0;
+      bisr_en_q             <= 1'b0;
+      bisr_auto_alloc_q     <= 1'b0;
+      bisr_tbl_idx_q        <= 4'd0;
+      in_spare_test_q       <= 1'b0;
+      verify_logical_q      <= 1'b0;
       mbist_start_rej_q     <= 1'b0;
       mbist_aborted_q       <= 1'b0;
       mbist_seq_q           <= 4'd0;
@@ -481,6 +607,15 @@ module memshield_ctrl #(
               scrub_en_q        <= req_wdata[0];
               demand_scrub_en_q <= req_wdata[1];
               mbist_bg_sel_q    <= {1'b0, req_wdata[8:7]};
+            end
+          end
+          CSR_BISR_CTRL: begin
+            if (!req_wdata[31] && !cmd_mbist_rej) begin
+              bisr_en_q         <= req_wdata[0] && (NUM_SPARES > 0);
+              bisr_auto_alloc_q <= req_wdata[1] && (NUM_SPARES > 0);
+              bisr_tbl_idx_q    <= req_wdata[11:8];
+            end else if (!cmd_mbist_rej) begin
+              bisr_tbl_idx_q    <= req_wdata[11:8];
             end
           end
           CSR_MBIST_CTRL_EXT: begin
@@ -539,7 +674,9 @@ module memshield_ctrl #(
       case (state_q)
         ST_IDLE: begin
           if (cmd_mbist_start) begin
-            state_q <= ST_MBIST;
+            in_spare_test_q  <= req_mbist_spare;
+            verify_logical_q <= req_mbist_verify;
+            state_q          <= ST_MBIST;
           end else if (host_mem_wr_noop) begin
             rsp_valid <= 1'b1;
             rsp_rdata <= 32'd0;
@@ -556,21 +693,24 @@ module memshield_ctrl #(
               end
             end
           end else if (host_mem_wr_rmw) begin
-            sram_addr_q    <= req_addr;
-            sa_addr_hit_q  <= (req_addr_ext == inj_addr_q);
-            inj_rd_match_q <= !inj_addr_match_q || (req_addr_ext == inj_addr_q);
+            sram_addr_q    <= bisr_phy_addr;
+            log_addr_q     <= req_addr;
+            sa_addr_hit_q  <= (bisr_phy_addr_ext == inj_addr_q);
+            inj_rd_match_q <= !inj_addr_match_q || (bisr_phy_addr_ext == inj_addr_q);
             rmw_wdata_q    <= req_wdata;
             rmw_wstrb_q    <= req_wstrb;
             state_q        <= ST_HOST_RMW_WAIT;
           end else if (host_mem_rd) begin
-            sram_addr_q    <= req_addr;
-            sa_addr_hit_q  <= (req_addr_ext == inj_addr_q);
-            inj_rd_match_q <= !inj_addr_match_q || (req_addr_ext == inj_addr_q);
+            sram_addr_q    <= bisr_phy_addr;
+            log_addr_q     <= req_addr;
+            sa_addr_hit_q  <= (bisr_phy_addr_ext == inj_addr_q);
+            inj_rd_match_q <= !inj_addr_match_q || (bisr_phy_addr_ext == inj_addr_q);
             state_q        <= ST_HOST_RD_WAIT;
           end else if (scrub_rd_grant) begin
-            sram_addr_q    <= scrub_addr;
-            sa_addr_hit_q  <= (scrub_addr_ext == inj_addr_q);
-            inj_rd_match_q <= !inj_addr_match_q || (scrub_addr_ext == inj_addr_q);
+            sram_addr_q    <= bisr_phy_addr;
+            log_addr_q     <= scrub_addr;
+            sa_addr_hit_q  <= (bisr_phy_addr_ext == inj_addr_q);
+            inj_rd_match_q <= !inj_addr_match_q || (bisr_phy_addr_ext == inj_addr_q);
             state_q        <= ST_SCRUB_WAIT;
           end
         end
@@ -595,7 +735,7 @@ module memshield_ctrl #(
             ue_alert_q            <= 1'b1;
             last_err_type_q       <= 2'b10;
             last_syndrome_q       <= dec_syndrome_o;
-            last_err_addr_q       <= sram_addr_q;
+            last_err_addr_q       <= log_addr_q;
             last_err_from_scrub_q <= 1'b0;
             if (ue_cnt_q != 16'hFFFF) begin
               ue_cnt_q <= ue_cnt_q + 16'd1;
@@ -607,7 +747,7 @@ module memshield_ctrl #(
               ce_alert_q            <= 1'b1;
               last_err_type_q       <= 2'b01;
               last_syndrome_q       <= dec_syndrome_o;
-              last_err_addr_q       <= sram_addr_q;
+              last_err_addr_q       <= log_addr_q;
               last_err_from_scrub_q <= 1'b0;
               if (ce_cnt_q != 16'hFFFF) begin
                 ce_cnt_q <= ce_cnt_q + 16'd1;
@@ -642,7 +782,7 @@ module memshield_ctrl #(
             ce_alert_q            <= 1'b1;
             last_err_type_q       <= 2'b01;
             last_syndrome_q       <= dec_syndrome_o;
-            last_err_addr_q       <= sram_addr_q;
+            last_err_addr_q       <= log_addr_q;
             last_err_from_scrub_q <= 1'b0;
             if (ce_cnt_q != 16'hFFFF) begin
               ce_cnt_q <= ce_cnt_q + 16'd1;
@@ -659,7 +799,7 @@ module memshield_ctrl #(
             ue_alert_q            <= 1'b1;
             last_err_type_q       <= 2'b10;
             last_syndrome_q       <= dec_syndrome_o;
-            last_err_addr_q       <= sram_addr_q;
+            last_err_addr_q       <= log_addr_q;
             last_err_from_scrub_q <= 1'b0;
             if (ue_cnt_q != 16'hFFFF) begin
               ue_cnt_q <= ue_cnt_q + 16'd1;
@@ -695,7 +835,7 @@ module memshield_ctrl #(
             ce_alert_q            <= 1'b1;
             last_err_type_q       <= 2'b01;
             last_syndrome_q       <= dec_syndrome_o;
-            last_err_addr_q       <= sram_addr_q;
+            last_err_addr_q       <= log_addr_q;
             last_err_from_scrub_q <= 1'b1;
             if (ce_cnt_q != 16'hFFFF) begin
               ce_cnt_q <= ce_cnt_q + 16'd1;
@@ -707,7 +847,7 @@ module memshield_ctrl #(
             ue_alert_q            <= 1'b1;
             last_err_type_q       <= 2'b10;
             last_syndrome_q       <= dec_syndrome_o;
-            last_err_addr_q       <= sram_addr_q;
+            last_err_addr_q       <= log_addr_q;
             last_err_from_scrub_q <= 1'b1;
             if (ue_cnt_q != 16'hFFFF) begin
               ue_cnt_q <= ue_cnt_q + 16'd1;
@@ -728,13 +868,17 @@ module memshield_ctrl #(
 
         ST_MBIST: begin
           if (mbist_sram_req && !mbist_sram_we) begin
-            sram_addr_q   <= mbist_sram_addr;
+            sram_addr_q   <= mbist_eff_addr;
             sa_addr_hit_q <= (mbist_sram_addr_ext == inj_addr_q);
           end
           if (cmd_mbist_start) begin
-            state_q <= ST_MBIST;
+            in_spare_test_q  <= req_mbist_spare;
+            verify_logical_q <= req_mbist_verify;
+            state_q          <= ST_MBIST;
           end else if (!mbist_busy) begin
-            state_q <= ST_IDLE;
+            in_spare_test_q  <= 1'b0;
+            verify_logical_q <= 1'b0;
+            state_q          <= ST_IDLE;
           end
         end
 
@@ -800,8 +944,8 @@ module memshield_ctrl #(
 
       // 8. Pre-registered read-path fault-match signals stay equivalent to live compare
       if (state_q == ST_HOST_RD_WAIT || state_q == ST_SCRUB_WAIT || state_q == ST_HOST_RMW_WAIT) begin
-        assert(sa_addr_hit_q == ({{(16-ADDR_W){1'b0}}, sram_addr_q} == inj_addr_q));
-        assert(inj_rd_match_q == (!inj_addr_match_q || ({{(16-ADDR_W){1'b0}}, sram_addr_q} == inj_addr_q)));
+        assert(sa_addr_hit_q == ({{(16-PHY_ADDR_W){1'b0}}, sram_addr_q} == inj_addr_q));
+        assert(inj_rd_match_q == (!inj_addr_match_q || ({{(16-PHY_ADDR_W){1'b0}}, sram_addr_q} == inj_addr_q)));
         assert(inj_bit_valid_q == (inj_bit_q < 6'd39));
       end
 

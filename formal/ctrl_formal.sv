@@ -21,11 +21,12 @@ module ctrl_formal (
   wire [1:0]  rsp_err;
   wire        irq_ce, irq_ue, mbist_busy, mbist_done, mbist_fail;
   wire        sram_req, sram_we;
-  wire [3:0]  sram_addr;
+  wire [4:0]  sram_addr;
   wire [38:0] sram_wdata;
 
   memshield_ctrl #(
-    .ADDR_W (4)
+    .ADDR_W     (4),
+    .NUM_SPARES (2)
   ) u_dut (
     .clk        (clk),
     .rst_n      (rst_n),

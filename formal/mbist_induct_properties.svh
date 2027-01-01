@@ -43,6 +43,9 @@ always @(posedge clk) begin
     assert(sram_req == ((state_q == BIST_READ) || (state_q == BIST_WRITE)));
     assert(sram_we == (state_q == BIST_WRITE));
     assert(sram_addr == addr_q);
+    assert(fail_pulse == ((state_q == BIST_CHECK) && f_err));
+    assert(fail_pulse_addr == addr_q);
+    assert(min_addr_q <= max_addr_q);
     if (state_q == BIST_WRITE) assert(sram_wdata == f_wr_w);
   end
 
@@ -51,7 +54,10 @@ always @(posedge clk) begin
       case ($past(state_q))
         BIST_IDLE: begin
           if ($past(start)) begin
-            assert(state_q == BIST_WRITE && elem_q == ELEM_M0 && addr_q == ZERO_ADDR);
+            assert(state_q == BIST_WRITE && elem_q == ELEM_M0);
+            assert(min_addr_q == ($past(range_en) ? $past(range_base) : ZERO_ADDR));
+            assert(max_addr_q == ($past(range_en) ? $past(range_last) : LAST_ADDR));
+            assert(addr_q == ($past(range_en) ? $past(range_base) : ZERO_ADDR));
             assert(all_bg_q == $past(all_bg_en));
             assert(bg_sel_q == ($past(all_bg_en) ? 3'd0 : (($past(bg_sel) <= LAST_BG) ? $past(bg_sel) : 3'd0)));
             assert(march_cyc == 32'd0 && init_cyc == 32'd0 && !done && !fail);
@@ -70,11 +76,11 @@ always @(posedge clk) begin
         end
         BIST_CHECK: begin
           if ($past(elem_q) == ELEM_M5) begin
-            if ($past(addr_q) == LAST_ADDR) begin
+            if ($past(addr_q) == $past(max_addr_q)) begin
               if ($past(all_bg_q) && ($past(bg_sel_q) < LAST_BG))
-                assert(bg_sel_q == ($past(bg_sel_q) + 3'd1) && elem_q == ELEM_M0 && addr_q == ZERO_ADDR && state_q == BIST_WRITE);
+                assert(bg_sel_q == ($past(bg_sel_q) + 3'd1) && elem_q == ELEM_M0 && addr_q == $past(min_addr_q) && state_q == BIST_WRITE);
               else
-                assert(elem_q == ELEM_CLR && addr_q == ZERO_ADDR && state_q == BIST_WRITE);
+                assert(elem_q == ELEM_CLR && addr_q == $past(min_addr_q) && state_q == BIST_WRITE);
             end else begin
               assert(elem_q == ELEM_M5 && addr_q == ($past(addr_q) + ONE_ADDR) && state_q == BIST_READ);
             end
@@ -101,37 +107,37 @@ always @(posedge clk) begin
         BIST_WRITE: begin
           case ($past(elem_q))
             ELEM_M0: begin
-              if ($past(addr_q) == LAST_ADDR)
-                assert(elem_q == ELEM_M1 && addr_q == ZERO_ADDR && state_q == BIST_READ);
+              if ($past(addr_q) == $past(max_addr_q))
+                assert(elem_q == ELEM_M1 && addr_q == $past(min_addr_q) && state_q == BIST_READ);
               else
                 assert(elem_q == ELEM_M0 && addr_q == ($past(addr_q) + ONE_ADDR) && state_q == BIST_WRITE);
             end
             ELEM_M1: begin
-              if ($past(addr_q) == LAST_ADDR)
-                assert(elem_q == ELEM_M2 && addr_q == ZERO_ADDR && state_q == BIST_READ);
+              if ($past(addr_q) == $past(max_addr_q))
+                assert(elem_q == ELEM_M2 && addr_q == $past(min_addr_q) && state_q == BIST_READ);
               else
                 assert(elem_q == ELEM_M1 && addr_q == ($past(addr_q) + ONE_ADDR) && state_q == BIST_READ);
             end
             ELEM_M2: begin
-              if ($past(addr_q) == LAST_ADDR)
-                assert(elem_q == ELEM_M3 && addr_q == LAST_ADDR && state_q == BIST_READ);
+              if ($past(addr_q) == $past(max_addr_q))
+                assert(elem_q == ELEM_M3 && addr_q == $past(max_addr_q) && state_q == BIST_READ);
               else
                 assert(elem_q == ELEM_M2 && addr_q == ($past(addr_q) + ONE_ADDR) && state_q == BIST_READ);
             end
             ELEM_M3: begin
-              if ($past(addr_q) == ZERO_ADDR)
-                assert(elem_q == ELEM_M4 && addr_q == LAST_ADDR && state_q == BIST_READ);
+              if ($past(addr_q) == $past(min_addr_q))
+                assert(elem_q == ELEM_M4 && addr_q == $past(max_addr_q) && state_q == BIST_READ);
               else
                 assert(elem_q == ELEM_M3 && addr_q == ($past(addr_q) - ONE_ADDR) && state_q == BIST_READ);
             end
             ELEM_M4: begin
-              if ($past(addr_q) == ZERO_ADDR)
-                assert(elem_q == ELEM_M5 && addr_q == ZERO_ADDR && state_q == BIST_READ);
+              if ($past(addr_q) == $past(min_addr_q))
+                assert(elem_q == ELEM_M5 && addr_q == $past(min_addr_q) && state_q == BIST_READ);
               else
                 assert(elem_q == ELEM_M4 && addr_q == ($past(addr_q) - ONE_ADDR) && state_q == BIST_READ);
             end
             ELEM_CLR: begin
-              if ($past(addr_q) == LAST_ADDR) begin
+              if ($past(addr_q) == $past(max_addr_q)) begin
                 assert(state_q == BIST_IDLE && !busy);
                 assert(done == !$past(abort_clr_q));
                 if (!$past(abort_clr_q)) begin
@@ -152,7 +158,7 @@ always @(posedge clk) begin
       if ($past(elem_q) == ELEM_CLR)
         assert(addr_q == $past(addr_q) && state_q == $past(state_q));
       else
-        assert(addr_q == ZERO_ADDR && state_q == BIST_WRITE);
+        assert(addr_q == $past(min_addr_q) && state_q == BIST_WRITE);
     end
 
     if ($past(busy)) begin

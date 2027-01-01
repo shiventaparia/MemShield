@@ -111,6 +111,7 @@ def run_suite(work: Path, suite: str) -> bool:
             "rtl/prim_secded_39_32_enc.sv",
             "rtl/prim_secded_39_32_dec.sv",
             "rtl/memshield_mbist.sv",
+            "rtl/memshield_bisr.sv",
             "rtl/memshield_scrubber.sv",
             "rtl/memshield_sram_ff.sv",
             "rtl/memshield_ctrl.sv",

@@ -52,7 +52,8 @@ module ctrl_data_formal (
 
   memshield_ctrl #(
     .ADDR_W         (1),
-    .SCRUB_MAX_WAIT (4)
+    .SCRUB_MAX_WAIT (4),
+    .NUM_SPARES     (0)
   ) u_dut (
     .clk          (clk),
     .rst_n        (rst_n),

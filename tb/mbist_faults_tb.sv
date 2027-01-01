@@ -32,6 +32,8 @@ module mbist_faults_tb;
   wire [ADDR_W-1:0] fail_addr;
   wire [DATA_W-1:0] fail_mask;
   wire [11:0]      fail_cnt;
+  wire             fail_pulse;
+  wire [ADDR_W-1:0] fail_pulse_addr;
   wire [2:0]       bg_cur, bg_last_done, first_fail_bg;
   wire             bg_all_done;
   wire [6:0]       bg_fail_mask;
@@ -58,6 +60,9 @@ module mbist_faults_tb;
     .clr_status      (clr_status),
     .bg_sel          (bg_sel),
     .all_bg_en       (all_bg_en),
+    .range_en        (1'b0),
+    .range_base      ({ADDR_W{1'b0}}),
+    .range_last      ({ADDR_W{1'b1}}),
     .sram_req        (sram_req),
     .sram_we         (sram_we),
     .sram_addr       (sram_addr),
@@ -71,6 +76,8 @@ module mbist_faults_tb;
     .fail_elem       (fail_elem),
     .fail_mask       (fail_mask),
     .fail_cnt        (fail_cnt),
+    .fail_pulse      (fail_pulse),
+    .fail_pulse_addr (fail_pulse_addr),
     .bg_cur          (bg_cur),
     .bg_last_done    (bg_last_done),
     .bg_all_done     (bg_all_done),

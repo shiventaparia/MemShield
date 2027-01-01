@@ -7,7 +7,8 @@
 
 module memshield_sram_bram #(
   parameter integer ADDR_W = 10,
-  parameter integer DATA_W = 39
+  parameter integer DATA_W = 39,
+  parameter integer DEPTH  = (1 << ADDR_W)
 ) (
   input  wire              clk,
   input  wire              req,
@@ -16,8 +17,6 @@ module memshield_sram_bram #(
   input  wire [DATA_W-1:0] wdata,
   output reg  [DATA_W-1:0] rdata
 );
-
-  localparam integer DEPTH = (1 << ADDR_W);
 
   (* ram_style = "block" *) reg [DATA_W-1:0] mem [0:DEPTH-1];
 
@@ -30,7 +29,7 @@ module memshield_sram_bram #(
   end
 
   always @(posedge clk) begin
-    if (req) begin
+    if (req && ({1'b0, addr} < DEPTH[ADDR_W:0])) begin
       if (we) begin
         mem[addr] <= wdata;
       end else begin

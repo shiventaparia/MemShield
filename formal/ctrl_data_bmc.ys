@@ -1,5 +1,6 @@
 read -formal -sv formal/secded_contract.sv
 read -formal -sv rtl/memshield_mbist.sv
+read -formal -sv rtl/memshield_bisr.sv
 read -formal -sv rtl/memshield_scrubber.sv
 read -formal -sv rtl/memshield_ctrl.sv
 read -formal -sv formal/ctrl_data_formal.sv

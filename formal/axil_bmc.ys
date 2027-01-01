@@ -1,7 +1,7 @@
 # Default 16-bit AXI port, real controller, unconstrained SRAM data. Only the
 # wrapper's scoreboard is enabled here. Core proofs run independently.
 read_verilog -sv rtl/prim_secded_39_32_enc.sv rtl/prim_secded_39_32_dec.sv
-read_verilog -sv rtl/memshield_mbist.sv rtl/memshield_scrubber.sv
+read_verilog -sv rtl/memshield_mbist.sv rtl/memshield_bisr.sv rtl/memshield_scrubber.sv
 read_verilog -sv rtl/memshield_ctrl.sv rtl/memshield_sram_bram.sv
 read_verilog -formal -sv -DMEMSHIELD_AXIL_FORMAL rtl/memshield_axil.sv
 prep -top memshield_axil -flatten

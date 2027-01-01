@@ -5,6 +5,7 @@ RTL_CORE := \
 	rtl/prim_secded_39_32_enc.sv \
 	rtl/prim_secded_39_32_dec.sv \
 	rtl/memshield_mbist.sv \
+	rtl/memshield_bisr.sv \
 	rtl/memshield_scrubber.sv \
 	rtl/memshield_ctrl.sv
 
@@ -15,7 +16,7 @@ RTL_PYNQ := $(RTL_BRAM) fpga/memshield_pynq_core.sv
 
 SMT_SOLVER ?= z3
 
-.PHONY: all test ref secded mbist fault-matrix sys axil overlay pynq chipflow-rtl formal formal-mbist formal-axil formal-negctrl lint coverage mutate reliability synth synth-xc7 cocotb vcd clean
+.PHONY: all test ref secded mbist fault-matrix bisr sys axil overlay pynq chipflow-rtl formal formal-mbist formal-bisr formal-axil formal-negctrl lint coverage mutate reliability synth synth-xc7 cocotb vcd clean
 
 all: ref secded mbist sys chipflow-rtl formal lint synth
 
@@ -38,6 +39,10 @@ mbist: build
 
 fault-matrix: build
 	python3 scripts/fault_matrix.py
+
+bisr: build
+	iverilog -g2012 -o build/memshield_bisr.vvp $(RTL_CORE) tb/memshield_bisr_tb.sv
+	vvp build/memshield_bisr.vvp
 
 sys: build
 	iverilog -g2012 -o build/memshield_sys.vvp $(RTL_TOP) tb/memshield_sys_tb.sv
@@ -79,22 +84,30 @@ coverage: build
 	cat build/cov_summary.txt
 
 formal: build
-	@echo "[formal 1/6] secded_proof (Yosys SAT, all 2^32 words x 39 single + 741 double)"
+	@echo "[formal 1/7] secded_proof (Yosys SAT, all 2^32 words x 39 single + 741 double)"
 	timeout 120 yosys -s formal/secded_proof.ys > build/secded_proof.log
 	grep -E "SAT proof|SUCCESS" build/secded_proof.log
 	$(MAKE) formal-mbist
-	@echo "[formal 3/6] scrubber_formal (yosys-smtbmc, solver=$(SMT_SOLVER), depth=20)"
+	$(MAKE) formal-bisr
+	@echo "[formal 4/7] scrubber_formal (yosys-smtbmc, solver=$(SMT_SOLVER), depth=20)"
 	yosys -q -s formal/scrubber_bmc.ys
 	timeout 120 yosys-smtbmc -s $(SMT_SOLVER) --unroll --noprogress -t 20 build/scrubber_formal.smt2
 	timeout 60 yosys-smtbmc -s $(SMT_SOLVER) --unroll --noprogress -c -t 20 build/scrubber_formal.smt2
-	@echo "[formal 4/6] ctrl_formal (yosys-smtbmc, solver=$(SMT_SOLVER), depth=20)"
+	@echo "[formal 5/7] ctrl_formal (yosys-smtbmc, solver=$(SMT_SOLVER), depth=20)"
 	yosys -q -s formal/ctrl_bmc.ys
 	timeout 180 yosys-smtbmc -s $(SMT_SOLVER) --unroll --noprogress -t 20 build/ctrl_formal.smt2
-	@echo "[formal 5/6] ctrl_data_formal (compositional 1-bit integrity + UE no-WB, depth=8 + covers)"
+	@echo "[formal 6/7] ctrl_data_formal (compositional 1-bit integrity + UE no-WB, depth=8 + covers)"
 	yosys -q -s formal/ctrl_data_bmc.ys
 	timeout 180 yosys-smtbmc -s $(SMT_SOLVER) --unroll --noprogress -t 8 build/ctrl_data_formal.smt2
 	timeout 60 yosys-smtbmc -s $(SMT_SOLVER) --unroll --noprogress -c -t 8 build/ctrl_data_formal.smt2
 	$(MAKE) formal-axil
+
+formal-bisr: build
+	@echo "[formal 3/7] bisr_formal (BMC depth=10 + UNBOUNDED k=1 induction + 6 covers)"
+	yosys -q -s formal/bisr_bmc.ys
+	timeout 60 yosys-smtbmc -s $(SMT_SOLVER) --unroll --noprogress -t 10 build/bisr_formal.smt2
+	timeout 60 yosys-smtbmc -s $(SMT_SOLVER) --unroll --noprogress -i -t 2 build/bisr_formal.smt2
+	timeout 60 yosys-smtbmc -s $(SMT_SOLVER) --unroll --noprogress -c -t 10 build/bisr_formal.smt2
 
 formal-mbist: build
 	@echo "[formal 2/6] mbist_formal (ADDR_W=4 depth=25) + mbist_induct (UNBOUNDED k=1) + mbist_full (ADDR_W=1 depth=38 + covers)"
