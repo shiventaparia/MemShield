@@ -34,6 +34,7 @@ async def reset_dut(dut):
     dut.req_valid.value = 0
     dut.req_we.value = 0
     dut.req_is_csr.value = 0
+    dut.req_csr_bank.value = 0
     dut.req_addr.value = 0
     dut.req_wdata.value = 0
     dut.req_wstrb.value = 0xF

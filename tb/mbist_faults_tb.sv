@@ -31,6 +31,8 @@ module mbist_faults_tb;
   wire [ADDR_W-1:0] fail_addr;
   wire [DATA_W-1:0] fail_mask;
   wire [11:0]      fail_cnt;
+  wire [1:0]       bg_last_done;
+  wire [31:0]      march_cyc, init_cyc;
 
   reg  [3:0]       fault_mode = 4'd0;
   reg  [ADDR_W-1:0] fault_addr = 4'd0;
@@ -63,7 +65,10 @@ module mbist_faults_tb;
     .fail_addr  (fail_addr),
     .fail_elem  (fail_elem),
     .fail_mask  (fail_mask),
-    .fail_cnt   (fail_cnt)
+    .fail_cnt   (fail_cnt),
+    .bg_last_done (bg_last_done),
+    .march_cyc  (march_cyc),
+    .init_cyc   (init_cyc)
   );
 
   sram_fault_model #(
@@ -132,9 +137,12 @@ module mbist_faults_tb;
         $display("FAIL: %0s expected_fail=%b got fail=%b addr=%0d elem=%0d mask=%010h",
                  name, expect_fail, fail, fail_addr, fail_elem, fail_mask);
         cases_fail = cases_fail + 1;
+      end else if (march_cyc !== 32'd240 || init_cyc !== 32'd16) begin
+        $display("FAIL: %0s bad cycle split march=%0d init=%0d", name, march_cyc, init_cyc);
+        cases_fail = cases_fail + 1;
       end else begin
-        $display("PASS: %0s fail=%b cyc=%0d faddr=%0d felem=%0d fmask=%010h fcnt=%0d",
-                 name, fail, cyc, fail_addr, fail_elem, fail_mask, fail_cnt);
+        $display("PASS: %0s fail=%b cyc=%0d march=%0d init=%0d faddr=%0d felem=%0d fmask=%010h fcnt=%0d",
+                 name, fail, cyc, march_cyc, init_cyc, fail_addr, fail_elem, fail_mask, fail_cnt);
         cases_pass = cases_pass + 1;
       end
     end

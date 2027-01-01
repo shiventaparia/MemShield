@@ -5,13 +5,13 @@
 // edge is constrained. Payloads can change immediately after each handshake,
 // and reset, backpressure and concurrent reads/writes remain arbitrary.
 reg f_init = 0;
-reg f_aw, f_w, f_ar, f_wr_sent, f_rd_sent, f_wr_ue;
+reg f_aw, f_w, f_ar, f_wr_sent, f_rd_sent, f_wr_err;
 reg [15:0] f_awaddr, f_araddr;
 reg [31:0] f_wdata;
 reg [3:0] f_mask;
 
-wire f_wr_ok = f_awaddr <= 16'h103c && f_awaddr[1:0] == 0;
-wire f_rd_ok = f_araddr <= 16'h103c && f_araddr[1:0] == 0;
+wire f_wr_ok = ((f_awaddr <= 16'h103c) || (f_awaddr >= 16'h1080 && f_awaddr <= 16'h10bc)) && f_awaddr[1:0] == 0;
+wire f_rd_ok = ((f_araddr <= 16'h103c) || (f_araddr >= 16'h1080 && f_araddr <= 16'h10bc)) && f_araddr[1:0] == 0;
 wire f_write = f_wr_ok && f_mask != 0 && (!f_awaddr[12] || f_mask == 4'hf);
 wire f_noop = f_wr_ok && f_mask == 0;
 
@@ -27,7 +27,7 @@ always @(posedge s_axi_aclk) begin
     f_ar <= 0;
     f_wr_sent <= 0;
     f_rd_sent <= 0;
-    f_wr_ue <= 0;
+    f_wr_err <= 0;
   end else begin
     if (s_axi_awvalid && s_axi_awready) begin
       assert(!f_aw);
@@ -49,30 +49,34 @@ always @(posedge s_axi_aclk) begin
     // A presented request must be authorized, correctly indexed, and unique.
     if (req_valid && req_we) begin
       assert(f_aw && f_w && f_write && !f_wr_sent);
-      assert({req_is_csr, req_addr} == f_awaddr[12:2]);
+      assert(req_is_csr == f_awaddr[12]);
+      assert(req_csr_bank == (f_awaddr[12] && f_awaddr[7]));
+      assert(req_addr == (f_awaddr[12] ? {6'd0, f_awaddr[5:2]} : f_awaddr[11:2]));
       assert(req_wdata == f_wdata);
       assert(req_wstrb == f_mask);
       if (req_ready) f_wr_sent <= 1;
     end
     if (axi_state_q == AXI_WR_WAIT && rsp_valid && rsp_err == 2'b10)
-      f_wr_ue <= 1;
+      f_wr_err <= 1;
     if (req_valid && !req_we) begin
       assert(f_ar && f_rd_ok && !f_rd_sent);
-      assert({req_is_csr, req_addr} == f_araddr[12:2]);
+      assert(req_is_csr == f_araddr[12]);
+      assert(req_csr_bank == (f_araddr[12] && f_araddr[7]));
+      assert(req_addr == (f_araddr[12] ? {6'd0, f_araddr[5:2]} : f_araddr[11:2]));
       if (req_ready) f_rd_sent <= 1;
     end
 
     if (s_axi_bvalid) begin
       assert(f_aw && f_w && f_wr_sent == f_write);
       if (f_write)
-        assert(s_axi_bresp == (f_wr_ue ? 2'b10 : 2'b00));
+        assert(s_axi_bresp == (f_wr_err ? 2'b10 : 2'b00));
       else
         assert(s_axi_bresp == (f_noop ? 2'b00 : 2'b10));
       if (s_axi_bready) begin
         f_aw <= 0;
         f_w <= 0;
         f_wr_sent <= 0;
-        f_wr_ue <= 0;
+        f_wr_err <= 0;
       end
     end
     if (s_axi_rvalid) begin

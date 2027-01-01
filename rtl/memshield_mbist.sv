@@ -41,7 +41,10 @@ module memshield_mbist #(
   output wire [ADDR_W-1:0] fail_addr,
   output wire [2:0]        fail_elem,
   output wire [DATA_W-1:0] fail_mask,
-  output wire [11:0]       fail_cnt
+  output wire [11:0]       fail_cnt,
+  output wire [1:0]        bg_last_done,
+  output wire [31:0]       march_cyc,
+  output wire [31:0]       init_cyc
 );
 
   localparam [ADDR_W-1:0] LAST_ADDR = {ADDR_W{1'b1}};
@@ -73,6 +76,9 @@ module memshield_mbist #(
   reg [11:0]       fail_cnt_q;
 
   reg [1:0]        bg_sel_q;
+  reg [1:0]        bg_last_done_q;
+  reg [31:0]       march_cyc_q;
+  reg [31:0]       init_cyc_q;
 
   // Data backgrounds for word-oriented March C-:
   //   00: solid 0 (canonical 10N March C-)
@@ -107,6 +113,9 @@ module memshield_mbist #(
   assign fail_elem  = fail_elem_q;
   assign fail_mask  = fail_mask_q;
   assign fail_cnt   = fail_cnt_q;
+  assign bg_last_done = bg_last_done_q;
+  assign march_cyc  = march_cyc_q;
+  assign init_cyc   = init_cyc_q;
 
   assign sram_req   = (state_q == BIST_READ) || (state_q == BIST_WRITE);
   assign sram_we    = (state_q == BIST_WRITE);
@@ -118,7 +127,10 @@ module memshield_mbist #(
       state_q     <= BIST_IDLE;
       elem_q      <= ELEM_M0;
       addr_q      <= ZERO_ADDR;
-      bg_sel_q    <= 2'b00;
+      bg_sel_q       <= 2'b00;
+      bg_last_done_q <= 2'b00;
+      march_cyc_q    <= 32'd0;
+      init_cyc_q     <= 32'd0;
       done_q      <= 1'b0;
       abort_clr_q <= 1'b0;
       fail_q      <= 1'b0;
@@ -131,12 +143,22 @@ module memshield_mbist #(
       // Do not restart addr_q if already sweeping (prevents abort livelock).
       abort_clr_q <= 1'b1;
       done_q      <= 1'b0;
-      if (elem_q != ELEM_CLR) begin
+      if (elem_q == ELEM_CLR) begin
+        if (init_cyc_q != 32'hFFFF_FFFF) init_cyc_q <= init_cyc_q + 32'd1;
+      end else begin
+        if (march_cyc_q != 32'hFFFF_FFFF) march_cyc_q <= march_cyc_q + 32'd1;
         state_q <= BIST_WRITE;
         elem_q  <= ELEM_CLR;
         addr_q  <= ZERO_ADDR;
       end
     end else begin
+      if (state_q != BIST_IDLE) begin
+        if (elem_q == ELEM_CLR) begin
+          if (init_cyc_q != 32'hFFFF_FFFF) init_cyc_q <= init_cyc_q + 32'd1;
+        end else begin
+          if (march_cyc_q != 32'hFFFF_FFFF) march_cyc_q <= march_cyc_q + 32'd1;
+        end
+      end
       case (state_q)
         BIST_IDLE: begin
           if (clr_status) begin
@@ -152,6 +174,8 @@ module memshield_mbist #(
             elem_q      <= ELEM_M0;
             addr_q      <= ZERO_ADDR;
             bg_sel_q    <= bg_sel;
+            march_cyc_q <= 32'd0;
+            init_cyc_q  <= 32'd0;
             done_q      <= 1'b0;
             abort_clr_q <= 1'b0;
             fail_q      <= 1'b0;
@@ -211,6 +235,7 @@ module memshield_mbist #(
               elem_q      <= ELEM_M0;
               addr_q      <= ZERO_ADDR;
               done_q      <= abort_clr_q ? 1'b0 : 1'b1;
+              if (!abort_clr_q) bg_last_done_q <= bg_sel_q;
               abort_clr_q <= 1'b0;
             end else begin
               addr_q  <= addr_q + ONE_ADDR;

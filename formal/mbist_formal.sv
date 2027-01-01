@@ -22,6 +22,8 @@ module mbist_formal (
   wire [3:0]  fail_addr;
   wire [38:0] fail_mask;
   wire [11:0] fail_cnt;
+  wire [1:0]  bg_last_done;
+  wire [31:0] march_cyc, init_cyc;
 
   memshield_mbist #(
     .ADDR_W (4),
@@ -45,7 +47,10 @@ module mbist_formal (
     .fail_addr  (fail_addr),
     .fail_elem  (fail_elem),
     .fail_mask  (fail_mask),
-    .fail_cnt   (fail_cnt)
+    .fail_cnt   (fail_cnt),
+    .bg_last_done (bg_last_done),
+    .march_cyc  (march_cyc),
+    .init_cyc   (init_cyc)
   );
 
   reg [1:0]  f_bg_q = 2'b00;

@@ -46,6 +46,7 @@ module memshield_sys_tb;
   wire        req_ready;
   reg         req_we = 1'b0;
   reg         req_is_csr = 1'b0;
+  reg         req_csr_bank = 1'b0;
   reg  [3:0]  req_addr = 4'd0;
   reg  [31:0] req_wdata = 32'd0;
   reg  [3:0]  req_wstrb = 4'hF;
@@ -65,6 +66,7 @@ module memshield_sys_tb;
     .req_ready  (req_ready),
     .req_we     (req_we),
     .req_is_csr (req_is_csr),
+    .req_csr_bank (req_csr_bank),
     .req_addr   (req_addr),
     .req_wdata  (req_wdata),
     .req_wstrb  (req_wstrb),
@@ -89,10 +91,11 @@ module memshield_sys_tb;
 
   task do_reset;
     begin
-      req_valid  = 1'b0;
-      req_we     = 1'b0;
-      req_is_csr = 1'b0;
-      req_addr   = 4'd0;
+      req_valid    = 1'b0;
+      req_we       = 1'b0;
+      req_is_csr   = 1'b0;
+      req_csr_bank = 1'b0;
+      req_addr     = 4'd0;
       req_wdata  = 32'd0;
       req_wstrb  = 4'hF;
       rst_n      = 1'b0;
@@ -553,6 +556,57 @@ module memshield_sys_tb;
       csr_wr(CSR_CTRL, 32'h0000_0002);
       csr_rd(CSR_CTRL, ctrl_rb);
       check_cond(ctrl_rb === 32'h0000_0002, "ctrl_legacy_write_updates_cfg");
+    end
+
+    // 17. Phase 1.2 (v2): Overlapping MBIST start rejection, seq tracking & cycle split
+    begin : b_mbist_overlap
+      reg [31:0] st0, st1, st2, mcyc, icyc, ver_ext, ctrl_rb;
+      reg [1:0]  oerr;
+      reg [3:0]  seq0, seq1, seq2;
+      integer    wc;
+
+      req_csr_bank = 1'b1;
+      bus_txn(1'b1, 1'b0, 4'hF, 32'd0, ver_ext, oerr);
+      req_csr_bank = 1'b0;
+      check_cond(ver_ext === 32'h4D53_0200 && oerr === 2'b00, "csr_version_ext_v2");
+
+      csr_rd(CSR_STATUS, st0);
+      seq0 = st0[23:20];
+      // Start MBIST with bg=1
+      csr_wr(CSR_CTRL, 32'h0000_00B6); // clr + bg=1 + mbist_start
+      wc = 0;
+      while (!mbist_busy && wc < 10) begin @(posedge clk); wc = wc + 1; end
+
+      // Overlapping start with bg=2 and clr_alerts MUST be rejected (rsp_err=2'b10)
+      bus_txn(1'b1, 1'b1, CSR_CTRL, 32'h0000_0136, st1, oerr);
+      check_cond(oerr === 2'b10, "mbist_overlap_rsp_err");
+
+      csr_rd(CSR_STATUS, st1);
+      csr_rd(CSR_CTRL, ctrl_rb);
+      seq1 = st1[23:20];
+      check_cond(st1[16] === 1'b1 && seq1 === (seq0 + 4'd1) && ctrl_rb[8:7] === 2'b01,
+                 "mbist_overlap_rej_no_clobber");
+
+      // Original bg=1 run completes with exact March/init cycle split & bg_last_done==1
+      wait (mbist_done && !mbist_busy);
+      repeat (2) @(posedge clk);
+      csr_rd(CSR_STATUS, st2);
+      req_csr_bank = 1'b1;
+      bus_txn(1'b1, 1'b0, 4'h6, 32'd0, mcyc, oerr);
+      bus_txn(1'b1, 1'b0, 4'h7, 32'd0, icyc, oerr);
+      req_csr_bank = 1'b0;
+      check_cond(st2[19:17] === 3'd1 && !mbist_fail && mcyc === 32'd240 && icyc === 32'd16,
+                 "mbist_bg_done_and_cyc_split");
+
+      // Immediate restart with bg=2 succeeds, clears rej flag, increments seq
+      csr_wr(CSR_CTRL, 32'h0000_0136);
+      wait (mbist_busy);
+      wait (mbist_done && !mbist_busy);
+      repeat (2) @(posedge clk);
+      csr_rd(CSR_STATUS, st2);
+      seq2 = st2[23:20];
+      check_cond(st2[16] === 1'b0 && seq2 === (seq1 + 4'd1) && st2[19:17] === 3'd2,
+                 "mbist_restart_seq_and_bg2");
     end
 
     $display("SUMMARY: memshield_sys passed=%0d failed=%0d", pass_cnt, fail_cnt);

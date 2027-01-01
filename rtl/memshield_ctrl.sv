@@ -31,6 +31,7 @@ module memshield_ctrl #(
   output wire              req_ready,
   input  wire              req_we,
   input  wire              req_is_csr,
+  input  wire              req_csr_bank,
   input  wire [ADDR_W-1:0] req_addr,
   input  wire [31:0]       req_wdata,
   input  wire [3:0]        req_wstrb,
@@ -84,14 +85,21 @@ module memshield_ctrl #(
   localparam [3:0] CSR_CONFIG          = 4'hE;
   localparam [3:0] CSR_RAW_ECC_LAST    = 4'hF;
 
+  // Extended CSR bank 1 ({req_csr_bank, req_addr[3:0]} -> 5'h10..5'h1F; AXI 0x1080..0x10BC)
+  localparam [4:0] CSR_MBIST_STAT_EXT  = 5'h15;
+  localparam [4:0] CSR_MBIST_MARCH_CYC = 5'h16;
+  localparam [4:0] CSR_MBIST_INIT_CYC  = 5'h17;
+  localparam [4:0] CSR_VERSION_EXT     = 5'h1F;
+
   // Fault injection modes
   localparam [1:0] INJ_OFF      = 2'b00;
   localparam [1:0] INJ_WR_ONCE  = 2'b01;
   localparam [1:0] INJ_RD_ONCE  = 2'b10;
   localparam [1:0] INJ_STUCK_AT = 2'b11;
 
-  // Version tag "MS" v1.0
-  localparam [31:0] VERSION_WORD = 32'h4D53_0100;
+  // Version tags: legacy v1.0 retained on 0x0D, v2.0 capability tag on 0x1F
+  localparam [31:0] VERSION_WORD     = 32'h4D53_0100;
+  localparam [31:0] VERSION_EXT_WORD = 32'h4D53_0200;
 
   // State and configuration registers
   reg [2:0]        state_q;
@@ -138,10 +146,15 @@ module memshield_ctrl #(
   reg [31:0]       rmw_wdata_q;
   reg [3:0]        rmw_wstrb_q;
 
+  // MBIST command-tracking state (prevents overlapping start false-pass)
+  reg              mbist_start_rej_q;
+  reg              mbist_aborted_q;
+  reg [3:0]        mbist_seq_q;
+
   // Zero-extended helper buses for fixed-width CSR fields
   wire [15:0] req_addr_ext      = {{(16-ADDR_W){1'b0}}, req_addr};
   wire [15:0] last_err_addr_ext = {{(16-ADDR_W){1'b0}}, last_err_addr_q};
-  wire [3:0]  csr_addr          = req_addr[3:0];
+  wire [4:0]  csr_addr_ext      = {req_csr_bank, req_addr[3:0]};
 
   // Handshake classification (scrubber force_req temporarily preempts ST_IDLE)
   wire scrub_rd_req;
@@ -165,12 +178,16 @@ module memshield_ctrl #(
   // Single-cycle CSR command pulses
   // Allow back-to-back mbist_start on the 1-cycle ST_MBIST exit edge (!mbist_busy)
   // so a fast host polling mbist_done && !mbist_busy can never drop a restart.
-  wire cmd_mbist_start  = csr_wr && (csr_addr == CSR_CTRL) && req_wdata[2] &&
-                          ((state_q == ST_IDLE) || ((state_q == ST_MBIST) && !mbist_busy));
-  wire cmd_scrub_once   = csr_wr && (csr_addr == CSR_CTRL) && req_wdata[3];
-  wire cmd_clr_counters = csr_wr && (csr_addr == CSR_CTRL) && req_wdata[4];
-  wire cmd_clr_alerts   = csr_wr && (csr_addr == CSR_CTRL) && req_wdata[5];
-  wire cmd_mbist_abort  = csr_wr && (csr_addr == CSR_CTRL) && req_wdata[6] && (state_q == ST_MBIST);
+  // Reject overlapping mbist_start requests while mbist_busy==1 with rsp_err=2'b10.
+  wire is_csr_ctrl      = (csr_addr_ext == {1'b0, CSR_CTRL});
+  wire mbist_start_req  = csr_wr && is_csr_ctrl && req_wdata[2];
+  wire mbist_start_can  = (state_q == ST_IDLE) || ((state_q == ST_MBIST) && !mbist_busy);
+  wire cmd_mbist_start  = mbist_start_req && mbist_start_can;
+  wire cmd_mbist_rej    = mbist_start_req && !mbist_start_can;
+  wire cmd_scrub_once   = csr_wr && is_csr_ctrl && req_wdata[3] && !cmd_mbist_rej;
+  wire cmd_clr_counters = csr_wr && is_csr_ctrl && req_wdata[4] && !cmd_mbist_rej;
+  wire cmd_clr_alerts   = csr_wr && is_csr_ctrl && req_wdata[5] && !cmd_mbist_rej;
+  wire cmd_mbist_abort  = csr_wr && is_csr_ctrl && req_wdata[6] && (state_q == ST_MBIST) && !cmd_mbist_rej;
 
   // Shared encoder / decoder wires
   wire [31:0] enc_data_i;
@@ -214,6 +231,9 @@ module memshield_ctrl #(
   wire [2:0]        mbist_fail_elem;
   wire [38:0]       mbist_fail_mask;
   wire [11:0]       mbist_fail_cnt;
+  wire [1:0]        mbist_bg_last_done;
+  wire [31:0]       mbist_march_cyc;
+  wire [31:0]       mbist_init_cyc;
 
   wire [15:0] mbist_fail_addr_ext = {{(16-ADDR_W){1'b0}}, mbist_fail_addr};
   wire [15:0] mbist_sram_addr_ext = {{(16-ADDR_W){1'b0}}, mbist_sram_addr};
@@ -259,7 +279,10 @@ module memshield_ctrl #(
     .fail_addr  (mbist_fail_addr),
     .fail_elem  (mbist_fail_elem),
     .fail_mask  (mbist_fail_mask),
-    .fail_cnt   (mbist_fail_cnt)
+    .fail_cnt   (mbist_fail_cnt),
+    .bg_last_done (mbist_bg_last_done),
+    .march_cyc  (mbist_march_cyc),
+    .init_cyc   (mbist_init_cyc)
   );
 
   // Background scrubber scheduler
@@ -334,34 +357,42 @@ module memshield_ctrl #(
     endcase
   end
 
-  // Combinational CSR read mux
+  // Combinational CSR read mux (bank 0: 0x00..0x0F, bank 1: 0x10..0x1F)
   reg [31:0] csr_rdata;
   always @(*) begin
-    case (csr_addr)
-      CSR_CTRL:            csr_rdata = {23'd0, mbist_bg_sel_q, 5'd0,
-                                        demand_scrub_en_q, scrub_en_q};
-      CSR_STATUS:          csr_rdata = {16'd0, inj_arm_q, mbist_elem,
-                                        scrub_addr_ext[3:0], last_err_type_q,
-                                        ue_alert_q, ce_alert_q, scrub_busy_i,
-                                        mbist_fail, mbist_done, mbist_busy};
-      CSR_SCRUB_INTERVAL:  csr_rdata = {16'd0, scrub_interval_q};
-      CSR_ERR_CNT:         csr_rdata = {ue_cnt_q, ce_cnt_q};
-      CSR_SCRUB_CNT:       csr_rdata = {scrub_pass_cnt_q, scrub_fix_cnt_q};
-      CSR_LAST_ERR:        csr_rdata = {8'd0, last_err_addr_ext, last_err_from_scrub_q,
-                                        last_syndrome_q};
-      CSR_MBIST_FAIL_INFO: csr_rdata = {mbist_fail_cnt, 1'b0, mbist_fail_elem,
-                                        mbist_fail_addr_ext};
-      CSR_MBIST_MASK_LO:   csr_rdata = mbist_fail_mask[31:0];
-      CSR_MBIST_MASK_HI:   csr_rdata = {25'd0, mbist_fail_mask[38:32]};
-      CSR_INJ_MASK_LO:     csr_rdata = inj_mask_q[31:0];
-      CSR_INJ_MASK_HI:     csr_rdata = {25'd0, inj_mask_q[38:32]};
-      CSR_INJ_CTRL:        csr_rdata = {1'b0, inj_sa_val_q, inj_bit_q, inj_addr_q,
-                                        4'd0, inj_arm_q, inj_addr_match_q, inj_mode_q};
-      CSR_INJ_COUNT:       csr_rdata = {16'd0, inj_cnt_q};
-      CSR_VERSION:         csr_rdata = VERSION_WORD;
-      CSR_CONFIG:          csr_rdata = {8'd7, 8'd32, DEPTH[15:0]};
-      CSR_RAW_ECC_LAST:    csr_rdata = {25'd0, raw_ecc_last_q};
-      default:             csr_rdata = 32'd0;
+    case (csr_addr_ext)
+      {1'b0, CSR_CTRL}:            csr_rdata = {23'd0, mbist_bg_sel_q, 5'd0,
+                                                demand_scrub_en_q, scrub_en_q};
+      {1'b0, CSR_STATUS}:          csr_rdata = {7'd0, mbist_aborted_q, mbist_seq_q,
+                                                1'b0, mbist_bg_last_done, mbist_start_rej_q,
+                                                inj_arm_q, mbist_elem,
+                                                scrub_addr_ext[3:0], last_err_type_q,
+                                                ue_alert_q, ce_alert_q, scrub_busy_i,
+                                                mbist_fail, mbist_done, mbist_busy};
+      {1'b0, CSR_SCRUB_INTERVAL}:  csr_rdata = {16'd0, scrub_interval_q};
+      {1'b0, CSR_ERR_CNT}:         csr_rdata = {ue_cnt_q, ce_cnt_q};
+      {1'b0, CSR_SCRUB_CNT}:       csr_rdata = {scrub_pass_cnt_q, scrub_fix_cnt_q};
+      {1'b0, CSR_LAST_ERR}:        csr_rdata = {8'd0, last_err_addr_ext, last_err_from_scrub_q,
+                                                last_syndrome_q};
+      {1'b0, CSR_MBIST_FAIL_INFO}: csr_rdata = {mbist_fail_cnt, 1'b0, mbist_fail_elem,
+                                                mbist_fail_addr_ext};
+      {1'b0, CSR_MBIST_MASK_LO}:   csr_rdata = mbist_fail_mask[31:0];
+      {1'b0, CSR_MBIST_MASK_HI}:   csr_rdata = {25'd0, mbist_fail_mask[38:32]};
+      {1'b0, CSR_INJ_MASK_LO}:     csr_rdata = inj_mask_q[31:0];
+      {1'b0, CSR_INJ_MASK_HI}:     csr_rdata = {25'd0, inj_mask_q[38:32]};
+      {1'b0, CSR_INJ_CTRL}:        csr_rdata = {1'b0, inj_sa_val_q, inj_bit_q, inj_addr_q,
+                                                4'd0, inj_arm_q, inj_addr_match_q, inj_mode_q};
+      {1'b0, CSR_INJ_COUNT}:       csr_rdata = {16'd0, inj_cnt_q};
+      {1'b0, CSR_VERSION}:         csr_rdata = VERSION_WORD;
+      {1'b0, CSR_CONFIG}:          csr_rdata = {8'd7, 8'd32, DEPTH[15:0]};
+      {1'b0, CSR_RAW_ECC_LAST}:    csr_rdata = {25'd0, raw_ecc_last_q};
+      CSR_MBIST_STAT_EXT:          csr_rdata = {8'd0, mbist_aborted_q, 1'b0, 10'd0,
+                                                mbist_seq_q, mbist_start_rej_q, 1'b0,
+                                                1'b0, mbist_bg_last_done, 1'b0, mbist_bg_sel_q};
+      CSR_MBIST_MARCH_CYC:         csr_rdata = mbist_march_cyc;
+      CSR_MBIST_INIT_CYC:          csr_rdata = mbist_init_cyc;
+      CSR_VERSION_EXT:             csr_rdata = VERSION_EXT_WORD;
+      default:                     csr_rdata = 32'd0;
     endcase
   end
 
@@ -402,6 +433,9 @@ module memshield_ctrl #(
       wb_is_fix_q           <= 1'b0;
       rmw_wdata_q           <= 32'd0;
       rmw_wstrb_q           <= 4'd0;
+      mbist_start_rej_q     <= 1'b0;
+      mbist_aborted_q       <= 1'b0;
+      mbist_seq_q           <= 4'd0;
       rsp_valid             <= 1'b0;
       rsp_rdata             <= 32'd0;
       rsp_err               <= 2'b00;
@@ -422,22 +456,22 @@ module memshield_ctrl #(
       if (csr_fire) begin
         rsp_valid <= 1'b1;
         rsp_rdata <= csr_rdata;
-        rsp_err   <= 2'b00;
+        rsp_err   <= cmd_mbist_rej ? 2'b10 : 2'b00;
       end
 
       if (csr_wr) begin
-        case (csr_addr)
-          CSR_CTRL: begin
-            if (!req_wdata[31]) begin
+        case (csr_addr_ext)
+          {1'b0, CSR_CTRL}: begin
+            if (!req_wdata[31] && !cmd_mbist_rej) begin
               scrub_en_q        <= req_wdata[0];
               demand_scrub_en_q <= req_wdata[1];
               mbist_bg_sel_q    <= req_wdata[8:7];
             end
           end
-          CSR_SCRUB_INTERVAL: scrub_interval_q <= req_wdata[15:0];
-          CSR_INJ_MASK_LO:    inj_mask_q[31:0] <= req_wdata;
-          CSR_INJ_MASK_HI:    inj_mask_q[38:32] <= req_wdata[6:0];
-          CSR_INJ_CTRL: begin
+          {1'b0, CSR_SCRUB_INTERVAL}: scrub_interval_q <= req_wdata[15:0];
+          {1'b0, CSR_INJ_MASK_LO}:    inj_mask_q[31:0] <= req_wdata;
+          {1'b0, CSR_INJ_MASK_HI}:    inj_mask_q[38:32] <= req_wdata[6:0];
+          {1'b0, CSR_INJ_CTRL}: begin
             inj_mode_q       <= req_wdata[1:0];
             inj_addr_match_q <= req_wdata[2];
             inj_arm_q        <= req_wdata[3];
@@ -462,10 +496,22 @@ module memshield_ctrl #(
       if (cmd_clr_alerts) begin
         ce_alert_q            <= 1'b0;
         ue_alert_q            <= 1'b0;
+        mbist_start_rej_q     <= 1'b0;
+        mbist_aborted_q       <= 1'b0;
         last_err_type_q       <= 2'b00;
         last_syndrome_q       <= 7'd0;
         last_err_addr_q       <= {ADDR_W{1'b0}};
         last_err_from_scrub_q <= 1'b0;
+      end
+
+      if (cmd_mbist_rej) begin
+        mbist_start_rej_q <= 1'b1;
+      end else if (cmd_mbist_start) begin
+        mbist_start_rej_q <= 1'b0;
+        mbist_aborted_q   <= 1'b0;
+        mbist_seq_q       <= mbist_seq_q + 4'd1;
+      end else if (cmd_mbist_abort) begin
+        mbist_aborted_q   <= 1'b1;
       end
 
       // Controller FSM
@@ -744,6 +790,18 @@ module memshield_ctrl #(
       end
       if ($past(state_q == ST_IDLE && scrub_force_req)) begin
         assert(state_q == ST_SCRUB_WAIT);
+      end
+
+      // 10. Overlapping MBIST start while busy is rejected without corrupting state/bg
+      if ($past(cmd_mbist_rej)) begin
+        assert(mbist_start_rej_q);
+        assert(rsp_valid && rsp_err == 2'b10);
+        assert(mbist_seq_q == $past(mbist_seq_q));
+        assert(mbist_bg_sel_q == $past(mbist_bg_sel_q));
+      end
+      if ($past(cmd_mbist_start)) begin
+        assert(mbist_seq_q == ($past(mbist_seq_q) + 4'd1));
+        assert(state_q == ST_MBIST);
       end
     end
   end

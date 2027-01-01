@@ -60,6 +60,7 @@ struct Harness {
     dut.req_valid = 0;
     dut.req_we = 0;
     dut.req_is_csr = 0;
+    dut.req_csr_bank = 0;
     dut.req_addr = 0;
     dut.req_wdata = 0;
     dut.req_wstrb = 0xF;

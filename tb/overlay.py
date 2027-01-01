@@ -44,7 +44,7 @@ def check_decode(bus):
     # Use the destructive March command as the payload on all invalid writes.
     rejected = 0
     for addr in range(65536):
-        if addr % 4 == 0 and addr <= 0x103C:
+        if addr % 4 == 0 and (addr <= 0x103C or 0x1080 <= addr <= 0x10BC):
             bus.read(addr)
         else:
             bus.transfer(addr, response=SLVERR, requests=0)
@@ -113,8 +113,16 @@ def check_decode(bus):
     assert bus.read(CSR_CTRL) == 0x0083
     bus.write(CSR_CTRL, 0x0002)
 
+    # Verify overlapping MBIST start while busy returns SLVERR and sets start_rej.
+    bus.write(CSR_CTRL, 0x00B6)  # clr + bg=1 + start
+    bus.transfer(CSR_CTRL, 0x0136, 0xF, 0, response=SLVERR, requests=1)
+    assert (bus.read(CSR_STATUS) >> 16) & 1 == 1
+    assert ms.recover_mbist()["aborted"] is True
+    assert bus.read(CSR_CTRL) & 0x3 == 0x2  # scrub_en=0, demand_scrub_en=1 restored/kept
+
     return {"offsets": 65536, "rejected_offsets": rejected, "strobe_cases": cases,
-            "blocked_ctrl_writes": 45, "one_shots": 2, "driver_bounds": 15, "ctrl_preserve": 3}
+            "blocked_ctrl_writes": 45, "one_shots": 2, "driver_bounds": 15,
+            "ctrl_preserve": 3, "overlap_reject": 1}
 
 
 def main():
