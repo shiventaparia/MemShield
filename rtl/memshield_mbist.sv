@@ -65,6 +65,7 @@ module memshield_mbist #(
   reg [2:0]        elem_q;
   reg [ADDR_W-1:0] addr_q;
   reg              done_q;
+  reg              abort_clr_q;
   reg              fail_q;
   reg [ADDR_W-1:0] fail_addr_q;
   reg [2:0]        fail_elem_q;
@@ -119,16 +120,22 @@ module memshield_mbist #(
       addr_q      <= ZERO_ADDR;
       bg_sel_q    <= 2'b00;
       done_q      <= 1'b0;
+      abort_clr_q <= 1'b0;
       fail_q      <= 1'b0;
       fail_addr_q <= ZERO_ADDR;
       fail_elem_q <= 3'd0;
       fail_mask_q <= {DATA_W{1'b0}};
       fail_cnt_q  <= 12'd0;
     end else if (abort && (state_q != BIST_IDLE)) begin
-      state_q <= BIST_IDLE;
-      elem_q  <= ELEM_M0;
-      addr_q  <= ZERO_ADDR;
-      done_q  <= 1'b0;
+      // Run zero-init sweep before releasing busy so no test patterns survive abort.
+      // Do not restart addr_q if already sweeping (prevents abort livelock).
+      abort_clr_q <= 1'b1;
+      done_q      <= 1'b0;
+      if (elem_q != ELEM_CLR) begin
+        state_q <= BIST_WRITE;
+        elem_q  <= ELEM_CLR;
+        addr_q  <= ZERO_ADDR;
+      end
     end else begin
       case (state_q)
         BIST_IDLE: begin
@@ -146,6 +153,7 @@ module memshield_mbist #(
             addr_q      <= ZERO_ADDR;
             bg_sel_q    <= bg_sel;
             done_q      <= 1'b0;
+            abort_clr_q <= 1'b0;
             fail_q      <= 1'b0;
             fail_addr_q <= ZERO_ADDR;
             fail_elem_q <= 3'd0;
@@ -199,10 +207,11 @@ module memshield_mbist #(
             end
           end else if (elem_q == ELEM_CLR) begin
             if (addr_q == LAST_ADDR) begin
-              state_q <= BIST_IDLE;
-              elem_q  <= ELEM_M0;
-              addr_q  <= ZERO_ADDR;
-              done_q  <= 1'b1;
+              state_q     <= BIST_IDLE;
+              elem_q      <= ELEM_M0;
+              addr_q      <= ZERO_ADDR;
+              done_q      <= abort_clr_q ? 1'b0 : 1'b1;
+              abort_clr_q <= 1'b0;
             end else begin
               addr_q  <= addr_q + ONE_ADDR;
               state_q <= BIST_WRITE;

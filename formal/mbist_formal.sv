@@ -89,6 +89,11 @@ module mbist_formal (
         assert((elem == $past(elem)) || (elem == ($past(elem) + 3'd1)));
       end
 
+      // Abort while busy enters ELEM_CLR zero-init sweep and keeps busy asserted
+      if ($past(busy && abort)) begin
+        assert(busy && elem == 3'd6);
+      end
+
       // fail_cnt saturates at 12'hFFF (never wraps)
       if ($past(busy) && $past(fail_cnt) == 12'hFFF && !$past(start) && !$past(clr_status)) begin
         assert(fail_cnt == 12'hFFF);

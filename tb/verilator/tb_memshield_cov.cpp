@@ -254,8 +254,8 @@ int main(int argc, char** argv) {
   for (int i = 0; i < 10; i++) h->step();
   h->check(h->dut.mbist_busy != 0, "cov_mbist_busy_midrun");
   h->check(((h->csr_rd(CSR_STATUS) >> 12) & 7U) <= 5U, "cov_status_mbist_elem");
-  h->csr_wr(CSR_CTRL, 0x42U); // mbist_abort
-  h->step(); h->step();
+  h->csr_wr(CSR_CTRL, 0x42U); // mbist_abort (runs zero-init sweep before releasing busy)
+  for (int i = 0; i < 40 && h->dut.mbist_busy != 0; i++) h->step();
   h->check(h->dut.mbist_busy == 0, "cov_mbist_aborted");
 
   // 8. Real 16-bit saturating counter proof (65,538 CE events -> stays 0xFFFF!)

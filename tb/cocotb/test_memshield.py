@@ -255,9 +255,12 @@ async def test_all_mbist_backgrounds_and_abort(dut):
     await csr_wr(dut, CSR_CTRL, 0x36)
     await ClockCycles(dut.clk, 10)
     assert int(dut.mbist_busy.value) == 1
-    await csr_wr(dut, CSR_CTRL, 0x42)  # mbist_abort
-    await ClockCycles(dut.clk, 2)
-    assert int(dut.mbist_busy.value) == 0
+    await csr_wr(dut, CSR_CTRL, 0x42)  # mbist_abort -> runs zero-init sweep first
+    for _ in range(40):
+        await RisingEdge(dut.clk)
+        if int(dut.mbist_busy.value) == 0:
+            break
+    assert int(dut.mbist_busy.value) == 0 and int(dut.mbist_done.value) == 0
     await mem_wr(dut, 1, 0x1357_9BDF)
     got, err = await mem_rd(dut, 1)
     assert got == 0x1357_9BDF and err == 0

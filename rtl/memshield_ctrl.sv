@@ -582,7 +582,7 @@ module memshield_ctrl #(
           end
           if (cmd_mbist_start) begin
             state_q <= ST_MBIST;
-          end else if (cmd_mbist_abort || !mbist_busy) begin
+          end else if (!mbist_busy) begin
             state_q <= ST_IDLE;
           end
         end

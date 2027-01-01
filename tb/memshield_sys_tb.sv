@@ -317,11 +317,12 @@ module memshield_sys_tb;
     // Disarm injector
     csr_wr(CSR_INJ_CTRL, 32'd0);
 
-    // 11. MBIST abort mid-run
+    // 11. MBIST abort mid-run (now runs zero-init sweep before releasing busy)
     csr_wr(CSR_CTRL, 32'h0000_0036); // start
     repeat (20) @(posedge clk);
     csr_wr(CSR_CTRL, 32'h0000_0042); // abort
-    repeat (3) @(posedge clk);
+    k = 0;
+    while (mbist_busy && k < 40) begin @(posedge clk); k = k + 1; end
     check_cond(!mbist_busy && !mbist_done, "mbist_abort_returns_idle");
 
     // 12. Phase 1.1: All 4 MBIST backgrounds leave valid zero codewords on every address
@@ -339,6 +340,51 @@ module memshield_sys_tb;
       end
       if (k != DEPTH) $display("FAIL: mbist_bg%0d_leaves_zero (%0d/%0d clean)", j, k, DEPTH);
       check_cond(k == DEPTH, "mbist_bg_leaves_valid_zero");
+    end
+
+    // 13. Phase 1.2: Abort in every March element (M0..M5) and read/write states
+    //     must run zero-init sweep before releasing memory (no test patterns left).
+    begin : b_abort_matrix
+      integer elem_i, st_i, st_tgt, ok_cases, tot_cases, bad_w, wc;
+      ok_cases  = 0;
+      tot_cases = 0;
+      for (elem_i = 0; elem_i < 6; elem_i = elem_i + 1) begin
+        for (st_i = 0; st_i < 2; st_i = st_i + 1) begin
+          // st_i=0: read state (BIST_READ=1); st_i=1: write state (BIST_WRITE=3)
+          // M0 is write-only; M5 is read-only
+          if (!((elem_i == 0 && st_i == 0) || (elem_i == 5 && st_i == 1))) begin
+            st_tgt = (st_i == 0) ? 1 : 3;
+            tot_cases = tot_cases + 1;
+            // Preload non-zero pattern and run bg=1 (invalid ECC codewords if left behind)
+            mem_wr(4'd0, 32'hDEAD_BEEF);
+            csr_wr(CSR_CTRL, 32'h0000_00B6); // clr + bg=1 + mbist_start
+            wc = 0;
+            while (!(u_dut.u_ctrl.u_mbist.elem_q == elem_i[2:0] &&
+                     u_dut.u_ctrl.u_mbist.state_q == st_tgt[2:0]) && wc < 500) begin
+              @(posedge clk);
+              wc = wc + 1;
+            end
+            if (wc >= 500) begin
+              $display("FAIL: abort_reach elem=%0d st=%0d timeout", elem_i, st_tgt);
+            end else begin
+              csr_wr(CSR_CTRL, 32'h0000_0042); // abort
+              wc = 0;
+              while (mbist_busy && wc < 40) begin @(posedge clk); wc = wc + 1; end
+              bad_w = 0;
+              for (i = 0; i < DEPTH; i = i + 1) begin
+                mem_rd(i[3:0], rval, rerr);
+                if (rval !== 32'd0 || rerr !== 2'b00) bad_w = bad_w + 1;
+              end
+              if (mbist_busy || mbist_done || bad_w != 0)
+                $display("FAIL: abort_clean elem=%0d st=%0d busy=%b done=%b bad=%0d",
+                         elem_i, st_tgt, mbist_busy, mbist_done, bad_w);
+              else
+                ok_cases = ok_cases + 1;
+            end
+          end
+        end
+      end
+      check_cond(ok_cases == tot_cases && tot_cases == 10, "mbist_abort_all_elems_rw_clean");
     end
 
     $display("SUMMARY: memshield_sys passed=%0d failed=%0d", pass_cnt, fail_cnt);
