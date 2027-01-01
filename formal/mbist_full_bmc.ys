@@ -1,0 +1,9 @@
+read -formal -sv rtl/memshield_mbist.sv
+read -formal -sv formal/mbist_full_formal.sv
+prep -top mbist_full_formal
+# Lower clocked $check cells for this single-clock harness before SMT export.
+async2sync
+select -assert-any t:$assert
+select -assert-any t:$assume
+select -assert-any t:$cover
+write_smt2 -wires build/mbist_full_formal.smt2

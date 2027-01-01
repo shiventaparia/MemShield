@@ -278,4 +278,8 @@ module memshield_mbist #(
     end
   end
 
+`ifdef MEMSHIELD_MBIST_INDUCT
+  `include "formal/mbist_induct_properties.svh"
+`endif
+
 endmodule

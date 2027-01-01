@@ -154,7 +154,7 @@ module memshield_ctrl #(
   // Zero-extended helper buses for fixed-width CSR fields
   wire [15:0] req_addr_ext      = {{(16-ADDR_W){1'b0}}, req_addr};
   wire [15:0] last_err_addr_ext = {{(16-ADDR_W){1'b0}}, last_err_addr_q};
-  wire [4:0]  csr_addr_ext      = {req_csr_bank, req_addr[3:0]};
+  wire [4:0]  csr_addr_ext      = {req_csr_bank, req_addr_ext[3:0]};
 
   // Handshake classification (scrubber force_req temporarily preempts ST_IDLE)
   wire scrub_rd_req;
