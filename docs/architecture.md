@@ -30,7 +30,7 @@ MemShield wraps OpenTitan's compact, Apache-2.0 odd-weight-column Hsiao SECDED `
 
 | Offset | Name | Access | Description |
 | ---: | --- | --- | --- |
-| `0x0` | `CTRL` | R/W | `[0]` `scrub_en`, `[1]` `demand_scrub_en` (reset `1`), `[2]` `mbist_start` (W1S), `[3]` `scrub_once` (W1S), `[4]` `clr_counters` (W1S), `[5]` `clr_alerts` (W1S), `[6]` `mbist_abort` (W1S), `[8:7]` `mbist_bg_sel` |
+| `0x0` | `CTRL` | R/W | `[0]` `scrub_en`, `[1]` `demand_scrub_en` (reset `1`), `[2]` `mbist_start` (W1S), `[3]` `scrub_once` (W1S), `[4]` `clr_counters` (W1S), `[5]` `clr_alerts` (W1S), `[6]` `mbist_abort` (W1S), `[8:7]` `mbist_bg_sel`, `[31]` `cmd_only` (WO: leave `[0]`, `[1]`, `[8:7]` unchanged; command-only `mbist_start` uses stored `mbist_bg_sel`) |
 | `0x1` | `STATUS` | RO | `[0]` `mbist_busy`, `[1]` `mbist_done`, `[2]` `mbist_fail`, `[3]` `scrub_busy`, `[4]` `ce_alert`, `[5]` `ue_alert`, `[7:6]` `last_err_type`, `[11:8]` `scrub_addr[3:0]`, `[14:12]` `mbist_elem`, `[15]` `inj_arm` |
 | `0x2` | `SCRUB_INTERVAL` | R/W | `[15:0]` idle cycles between background scrub reads (reset `16`; `0` = continuous back-to-back when host idle) |
 | `0x3` | `ERR_CNT` | RO | `[15:0]` saturating `ce_cnt`, `[31:16]` saturating `ue_cnt` |

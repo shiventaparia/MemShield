@@ -508,6 +508,53 @@ module memshield_sys_tb;
                  "scrub_not_starved_by_host_reads");
     end
 
+    // 16. Phase 1.5: CTRL[31] command-only writes must preserve config fields
+    begin : b_ctrl_cmd_only
+      reg [31:0] ctrl_rb, st_rb, ec_rb;
+      reg [1:0]  bg_seen;
+      integer    wc;
+      csr_wr(CSR_INJ_CTRL, 32'd0);
+      mem_wr(4'd0, 32'h1234_5678);
+      // Enable scrub_en=1, demand_scrub_en=1, mbist_bg_sel=2'b10 (0x0103)
+      csr_wr(CSR_SCRUB_INTERVAL, 32'd16);
+      csr_wr(CSR_CTRL, 32'h0000_0133); // clr + bg=2 + demand_scrub=1 + scrub_en=1
+      csr_rd(CSR_CTRL, ctrl_rb);
+      check_cond(ctrl_rb === 32'h0000_0103, "ctrl_cfg_set_before_cmd_only");
+
+      // Generate a CE alert so we confirm clr_alerts still executes under CTRL[31]
+      arm_inj(2'b10, 1'b1, 4'd0, 39'd1 << 2, 6'd0, 1'b0);
+      mem_rd(4'd0, rval, rerr);
+      csr_wr(CSR_CTRL, 32'h8000_0020); // CTRL[31] | clr_alerts
+      csr_rd(CSR_CTRL, ctrl_rb);
+      csr_rd(CSR_STATUS, st_rb);
+      csr_rd(CSR_ERR_CNT, ec_rb);
+      check_cond(ctrl_rb === 32'h0000_0103 && st_rb[4] === 1'b0 && ec_rb[15:0] === 16'd1,
+                 "ctrl_cmd_only_clr_alerts_ok");
+
+      // Start MBIST via CTRL[31] | mbist_start; must keep cfg and use bg_sel_q (2'b10)
+      csr_wr(CSR_CTRL, 32'h8000_0004);
+      wc = 0;
+      while (!mbist_busy && wc < 10) begin @(posedge clk); wc = wc + 1; end
+      bg_seen = u_dut.u_ctrl.u_mbist.bg_sel_q;
+      wait (mbist_done && !mbist_busy);
+      repeat (2) @(posedge clk);
+      csr_rd(CSR_CTRL, ctrl_rb);
+      check_cond(ctrl_rb === 32'h0000_0103 && bg_seen === 2'b10 && !mbist_fail,
+                 "ctrl_cmd_only_mbist_keeps_bg");
+
+      // Clear counters via CTRL[31] | clr_counters
+      csr_wr(CSR_CTRL, 32'h8000_0010);
+      csr_rd(CSR_CTRL, ctrl_rb);
+      csr_rd(CSR_ERR_CNT, ec_rb);
+      check_cond(ctrl_rb === 32'h0000_0103 && ec_rb === 32'd0,
+                 "ctrl_cmd_only_clr_cnt_keeps_cfg");
+
+      // Legacy write with CTRL[31]==0 still overwrites config fields
+      csr_wr(CSR_CTRL, 32'h0000_0002);
+      csr_rd(CSR_CTRL, ctrl_rb);
+      check_cond(ctrl_rb === 32'h0000_0002, "ctrl_legacy_write_updates_cfg");
+    end
+
     $display("SUMMARY: memshield_sys passed=%0d failed=%0d", pass_cnt, fail_cnt);
     if (fail_cnt != 0) $fatal(1, "System testbench failed");
     $finish;

@@ -103,8 +103,18 @@ def check_decode(bus):
                 assert bus.count == count
             else:
                 raise AssertionError(f"{fn.__name__} accepted index {index}")
+    # Verify CTRL[31] command-only writes via clear() and run_mbist() preserve scrub config.
+    bus.write(CSR_CTRL, 0x0103)  # bg_sel=2, demand_scrub=1, scrub_en=1
+    ms.clear()
+    assert bus.read(CSR_CTRL) == 0x0103
+    assert ms.run_mbist()["pass"] == 1
+    assert bus.read(CSR_CTRL) == 0x0103
+    assert ms.run_mbist(bg_sel=1)["pass"] == 1
+    assert bus.read(CSR_CTRL) == 0x0083
+    bus.write(CSR_CTRL, 0x0002)
+
     return {"offsets": 65536, "rejected_offsets": rejected, "strobe_cases": cases,
-            "blocked_ctrl_writes": 45, "one_shots": 2, "driver_bounds": 15}
+            "blocked_ctrl_writes": 45, "one_shots": 2, "driver_bounds": 15, "ctrl_preserve": 3}
 
 
 def main():

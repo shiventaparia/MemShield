@@ -45,6 +45,8 @@ INJ_WR_ONCE = 1
 INJ_RD_ONCE = 2
 INJ_STUCK_AT = 3
 
+CTRL_CMD_ONLY = 1 << 31
+
 
 class MemShield:
     """High-level driver for MemShield AXI4-Lite IP (works with PYNQ MMIO)."""
@@ -82,8 +84,15 @@ class MemShield:
         self._check_word(word_idx)
         return int(self.mmio.read(word_idx * 4)) & 0xFFFFFFFF
 
-    def clear(self, demand_scrub: bool = True, scrub_en: bool = False) -> None:
-        ctrl = (1 << 5) | (1 << 4) | (int(demand_scrub) << 1) | int(scrub_en)
+    def clear(self, demand_scrub: bool | None = None, scrub_en: bool | None = None) -> None:
+        if demand_scrub is None and scrub_en is None:
+            ctrl = CTRL_CMD_ONLY | (1 << 5) | (1 << 4)
+        else:
+            cur = self.mmio.read(CSR_CTRL)
+            ds = ((cur >> 1) & 1) if demand_scrub is None else int(demand_scrub)
+            se = (cur & 1) if scrub_en is None else int(scrub_en)
+            bg = cur & (3 << 7)
+            ctrl = bg | (1 << 5) | (1 << 4) | (ds << 1) | se
         self.mmio.write(CSR_CTRL, ctrl)
 
     def disarm_injector(self) -> None:
@@ -127,8 +136,12 @@ class MemShield:
             "last_err_addr": (le >> 8) & 0xFFFF,
         }
 
-    def run_mbist(self, bg_sel: int = 0, timeout_s: float = 1.0) -> dict[str, int]:
-        ctrl = (1 << 5) | (1 << 4) | (1 << 2) | (1 << 1) | ((bg_sel & 3) << 7)
+    def run_mbist(self, bg_sel: int | None = None, timeout_s: float = 1.0) -> dict[str, int]:
+        if bg_sel is None:
+            ctrl = CTRL_CMD_ONLY | (1 << 5) | (1 << 4) | (1 << 2)
+        else:
+            cur = self.mmio.read(CSR_CTRL) & 0x3
+            ctrl = cur | (1 << 5) | (1 << 4) | (1 << 2) | ((bg_sel & 3) << 7)
         self.mmio.write(CSR_CTRL, ctrl)
         t0 = time.monotonic()
         while time.monotonic() - t0 < timeout_s:
@@ -234,7 +247,7 @@ class MemShield:
         self.clear(demand_scrub=False, scrub_en=False)
         self.arm_xor_inject(12, 1 << 36)
         self.write_word(12, 0x55AA_1234)
-        self.mmio.write(CSR_CTRL, 1 << 3)  # one complete scan, no periodic restart
+        self.mmio.write(CSR_CTRL, CTRL_CMD_ONLY | (1 << 3))  # one complete scan, no periodic restart
         t0 = time.monotonic()
         while time.monotonic() - t0 < 1.0:
             if self.status()["scrub_pass_cnt"] >= 1:
@@ -314,9 +327,13 @@ class _MockMMIO:
 
     def write(self, offset: int, value: int) -> None:
         if offset >= CSR_BASE:
-            self.regs[offset] = value & 0xFFFFFFFF
-            if offset == CSR_CTRL and ((value >> 2) & 1):
-                self.regs[CSR_STATUS] = 0x2
+            if offset == CSR_CTRL and (value & CTRL_CMD_ONLY):
+                if (value >> 2) & 1:
+                    self.regs[CSR_STATUS] = 0x2
+            else:
+                self.regs[offset] = value & 0xFFFFFFFF
+                if offset == CSR_CTRL and ((value >> 2) & 1):
+                    self.regs[CSR_STATUS] = 0x2
         else:
             self.mem[offset // 4] = value & 0xFFFFFFFF
 

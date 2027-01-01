@@ -246,7 +246,7 @@ module memshield_ctrl #(
     .start      (cmd_mbist_start),
     .abort      (cmd_mbist_abort),
     .clr_status (cmd_clr_alerts),
-    .bg_sel     (req_wdata[8:7]),
+    .bg_sel     (req_wdata[31] ? mbist_bg_sel_q : req_wdata[8:7]),
     .sram_req   (mbist_sram_req),
     .sram_we    (mbist_sram_we),
     .sram_addr  (mbist_sram_addr),
@@ -428,9 +428,11 @@ module memshield_ctrl #(
       if (csr_wr) begin
         case (csr_addr)
           CSR_CTRL: begin
-            scrub_en_q        <= req_wdata[0];
-            demand_scrub_en_q <= req_wdata[1];
-            mbist_bg_sel_q    <= req_wdata[8:7];
+            if (!req_wdata[31]) begin
+              scrub_en_q        <= req_wdata[0];
+              demand_scrub_en_q <= req_wdata[1];
+              mbist_bg_sel_q    <= req_wdata[8:7];
+            end
           end
           CSR_SCRUB_INTERVAL: scrub_interval_q <= req_wdata[15:0];
           CSR_INJ_MASK_LO:    inj_mask_q[31:0] <= req_wdata;
