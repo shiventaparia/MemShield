@@ -42,8 +42,12 @@ module sram_fault_model #(
   localparam [3:0] MODE_TF_FALL  = 4'd4;
   localparam [3:0] MODE_CF_INV   = 4'd5;
   localparam [3:0] MODE_CF_ID0   = 4'd6;
-  localparam [3:0] MODE_CF_ID1   = 4'd7;
-  localparam [3:0] MODE_AF_ALIAS = 4'd8;
+  localparam [3:0] MODE_CF_ID1     = 4'd7;
+  localparam [3:0] MODE_AF_ALIAS   = 4'd8;
+  localparam [3:0] MODE_CF_ST0     = 4'd9;  // state coupling: agg==agg_on_fall forces victim=0
+  localparam [3:0] MODE_CF_ST1     = 4'd10; // state coupling: agg==agg_on_fall forces victim=1
+  localparam [3:0] MODE_RD_DISTURB = 4'd11; // reading agg_addr flips victim bit
+  localparam [3:0] MODE_MULTI      = 4'd12; // simultaneous SAF0@(fault_addr,fault_bit) + SAF1@(agg_addr,agg_bit)
 
   reg [DATA_W-1:0] mem [0:DEPTH-1];
   integer i;
@@ -74,6 +78,9 @@ module sram_fault_model #(
           eff_wdata[fault_bit] = 1'b0;
         end else if (fault_mode == MODE_SAF1 && eff_addr == fault_addr) begin
           eff_wdata[fault_bit] = 1'b1;
+        end else if (fault_mode == MODE_MULTI) begin
+          if (eff_addr == fault_addr) eff_wdata[fault_bit] = 1'b0;
+          if (eff_addr == agg_addr)   eff_wdata[agg_bit]   = 1'b1;
         end else if (fault_mode == MODE_TF_RISE && eff_addr == fault_addr) begin
           if (prev_word[fault_bit] == 1'b0 && wdata[fault_bit] == 1'b1) begin
             eff_wdata[fault_bit] = 1'b0;
@@ -85,6 +92,17 @@ module sram_fault_model #(
         end
 
         mem[eff_addr] <= eff_wdata;
+
+        // State coupling (checked against post-write value of aggregator cell)
+        if (fault_mode == MODE_CF_ST0 || fault_mode == MODE_CF_ST1) begin
+          if (((eff_addr == agg_addr) ? eff_wdata[agg_bit] : mem[agg_addr][agg_bit]) == agg_on_fall) begin
+            if (eff_addr == fault_addr) begin
+              mem[fault_addr][fault_bit] <= (fault_mode == MODE_CF_ST1);
+            end else begin
+              mem[fault_addr][fault_bit] <= (fault_mode == MODE_CF_ST1);
+            end
+          end
+        end
 
         // Coupling faults triggered by transition on (agg_addr, agg_bit)
         if (eff_addr == agg_addr) begin
@@ -108,6 +126,16 @@ module sram_fault_model #(
           rtmp[fault_bit] = 1'b0;
         end else if (fault_mode == MODE_SAF1 && eff_addr == fault_addr) begin
           rtmp[fault_bit] = 1'b1;
+        end else if (fault_mode == MODE_MULTI) begin
+          if (eff_addr == fault_addr) rtmp[fault_bit] = 1'b0;
+          if (eff_addr == agg_addr)   rtmp[agg_bit]   = 1'b1;
+        end else if ((fault_mode == MODE_CF_ST0 || fault_mode == MODE_CF_ST1) &&
+                     eff_addr == fault_addr &&
+                     mem[agg_addr][agg_bit] == agg_on_fall) begin
+          rtmp[fault_bit] = (fault_mode == MODE_CF_ST1);
+        end
+        if (fault_mode == MODE_RD_DISTURB && eff_addr == agg_addr) begin
+          mem[fault_addr][fault_bit] <= ~mem[fault_addr][fault_bit];
         end
         rdata <= rtmp;
       end

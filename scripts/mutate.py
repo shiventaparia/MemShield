@@ -88,8 +88,8 @@ MUTANTS = [
     (
         "mbist_drop_bg_pattern",
         "rtl/memshield_mbist.sv",
-        "      2'b01:   bg_word = 39'h2A_AAAA_AAAA;",
-        "      2'b01:   bg_word = 39'h00_0000_0000;",
+        "        3'd1:    bg_word[bi] = bi[0];",
+        "        3'd1:    bg_word[bi] = 1'b0;",
         "mbist",
     ),
     (

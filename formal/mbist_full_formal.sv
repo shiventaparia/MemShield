@@ -15,7 +15,7 @@ module mbist_full_formal (
   input wire        start,
   input wire        abort,
   input wire        clr_status,
-  input wire [1:0]  bg_sel,
+  input wire [2:0]  bg_sel,
   input wire [38:0] sram_rdata
 );
 
@@ -44,41 +44,49 @@ module mbist_full_formal (
   wire [ADDR_W-1:0] fail_addr;
   wire [DATA_W-1:0] fail_mask;
   wire [11:0]       fail_cnt;
-  wire [1:0]        bg_last_done;
+  wire [2:0]        bg_cur, bg_last_done, first_fail_bg;
+  wire              bg_all_done;
+  wire [6:0]        bg_fail_mask;
   wire [31:0]       march_cyc, init_cyc;
 
   memshield_mbist #(
     .ADDR_W (ADDR_W),
-    .DATA_W (DATA_W)
+    .DATA_W (DATA_W),
+    .NUM_BG (7)
   ) u_dut (
-    .clk          (clk),
-    .rst_n        (rst_n),
-    .start        (start),
-    .abort        (abort),
-    .clr_status   (clr_status),
-    .bg_sel       (bg_sel),
-    .sram_req     (sram_req),
-    .sram_we      (sram_we),
-    .sram_addr    (sram_addr),
-    .sram_wdata   (sram_wdata),
-    .sram_rdata   (sram_rdata),
-    .busy         (busy),
-    .done         (done),
-    .fail         (fail),
-    .elem         (elem),
-    .fail_addr    (fail_addr),
-    .fail_elem    (fail_elem),
-    .fail_mask    (fail_mask),
-    .fail_cnt     (fail_cnt),
-    .bg_last_done (bg_last_done),
-    .march_cyc    (march_cyc),
-    .init_cyc     (init_cyc)
+    .clk             (clk),
+    .rst_n           (rst_n),
+    .start           (start),
+    .abort           (abort),
+    .clr_status      (clr_status),
+    .bg_sel          (bg_sel),
+    .all_bg_en       (1'b0),
+    .sram_req        (sram_req),
+    .sram_we         (sram_we),
+    .sram_addr       (sram_addr),
+    .sram_wdata      (sram_wdata),
+    .sram_rdata      (sram_rdata),
+    .busy            (busy),
+    .done            (done),
+    .fail            (fail),
+    .elem            (elem),
+    .fail_addr       (fail_addr),
+    .fail_elem       (fail_elem),
+    .fail_mask       (fail_mask),
+    .fail_cnt        (fail_cnt),
+    .bg_cur          (bg_cur),
+    .bg_last_done    (bg_last_done),
+    .bg_all_done     (bg_all_done),
+    .bg_fail_mask    (bg_fail_mask),
+    .first_fail_bg   (first_fail_bg),
+    .march_cyc       (march_cyc),
+    .init_cyc        (init_cyc)
   );
 
   // Independent golden March C- specification model
   reg [2:0]        f_st, f_el, f_fail_elem;
   reg [ADDR_W-1:0] f_ad, f_fail_addr;
-  reg [1:0]        f_bg, f_bg_last;
+  reg [2:0]        f_bg, f_bg_last;
   reg              f_done, f_ab_clr, f_fail, f_saw_abort, f_started_once;
   reg [DATA_W-1:0] f_fail_mask;
   reg [11:0]       f_fail_cnt;
@@ -92,10 +100,14 @@ module mbist_full_formal (
   reg [DATA_W-1:0] f_bg_w;
   always @(*) begin
     case (f_bg)
-      2'b00:   f_bg_w = {DATA_W{1'b0}};
-      2'b01:   f_bg_w = 39'h2A_AAAA_AAAA;
-      2'b10:   f_bg_w = 39'h33_3333_3333;
-      default: f_bg_w = 39'h0F_0F0F_0F0F;
+      3'd0:    f_bg_w = {DATA_W{1'b0}};
+      3'd1:    f_bg_w = 39'h2A_AAAA_AAAA;
+      3'd2:    f_bg_w = 39'h33_3333_3333;
+      3'd3:    f_bg_w = 39'h0F_0F0F_0F0F;
+      3'd4:    f_bg_w = 39'h00_FF00_FF00;
+      3'd5:    f_bg_w = 39'h00_FFFF_0000;
+      3'd6:    f_bg_w = 39'h7F_0000_0000;
+      default: f_bg_w = {DATA_W{1'b0}};
     endcase
   end
 
@@ -124,8 +136,8 @@ module mbist_full_formal (
     end
 
     if (!rst_n) begin
-      f_st <= BIST_IDLE; f_el <= ELEM_M0; f_ad <= 1'b0; f_bg <= 2'b00;
-      f_bg_last <= 2'b00; f_done <= 1'b0; f_ab_clr <= 1'b0; f_fail <= 1'b0;
+      f_st <= BIST_IDLE; f_el <= ELEM_M0; f_ad <= 1'b0; f_bg <= 3'd0;
+      f_bg_last <= 3'd0; f_done <= 1'b0; f_ab_clr <= 1'b0; f_fail <= 1'b0;
       f_fail_addr <= 1'b0; f_fail_elem <= 3'd0; f_fail_mask <= {DATA_W{1'b0}};
       f_fail_cnt <= 12'd0; f_mcyc <= 32'd0; f_icyc <= 32'd0;
       f_rd_ops <= 6'd0; f_wr_ops <= 6'd0;
@@ -197,7 +209,8 @@ module mbist_full_formal (
               f_fail_elem <= 3'd0; f_fail_mask <= {DATA_W{1'b0}}; f_fail_cnt <= 12'd0;
             end
             if (start) begin
-              f_st <= BIST_WRITE; f_el <= ELEM_M0; f_ad <= 1'b0; f_bg <= bg_sel;
+              f_st <= BIST_WRITE; f_el <= ELEM_M0; f_ad <= 1'b0;
+              f_bg <= (bg_sel <= 3'd6) ? bg_sel : 3'd0;
               f_mcyc <= 32'd0; f_icyc <= 32'd0; f_rd_ops <= 6'd0; f_wr_ops <= 6'd0;
               f_rd_seen <= {DEPTH{1'b0}}; f_wr_seen <= {DEPTH{1'b0}};
               f_clr_zero_seen <= {DEPTH{1'b0}};

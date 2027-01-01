@@ -15,7 +15,7 @@ RTL_PYNQ := $(RTL_BRAM) fpga/memshield_pynq_core.sv
 
 SMT_SOLVER ?= z3
 
-.PHONY: all test ref secded mbist sys axil overlay pynq chipflow-rtl formal formal-mbist formal-axil formal-negctrl lint coverage mutate reliability synth synth-xc7 cocotb vcd clean
+.PHONY: all test ref secded mbist fault-matrix sys axil overlay pynq chipflow-rtl formal formal-mbist formal-axil formal-negctrl lint coverage mutate reliability synth synth-xc7 cocotb vcd clean
 
 all: ref secded mbist sys chipflow-rtl formal lint synth
 
@@ -35,6 +35,9 @@ mbist: build
 	iverilog -g2012 -o build/mbist_faults.vvp \
 		rtl/memshield_mbist.sv tb/sram_fault_model.sv tb/mbist_faults_tb.sv
 	vvp build/mbist_faults.vvp
+
+fault-matrix: build
+	python3 scripts/fault_matrix.py
 
 sys: build
 	iverilog -g2012 -o build/memshield_sys.vvp $(RTL_TOP) tb/memshield_sys_tb.sv

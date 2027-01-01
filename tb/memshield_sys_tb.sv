@@ -609,6 +609,43 @@ module memshield_sys_tb;
                  "mbist_restart_seq_and_bg2");
     end
 
+    // 18. Phase 3: 7-background March C- sweep & single bg=6 via bank 1 CSRs
+    begin : b_mbist_7bg
+      reg [31:0] st_ext, mcyc, icyc;
+      reg [1:0]  oerr;
+      csr_wr(CSR_INJ_CTRL, 32'd0);
+      // Enable all_bg_en (bit 3) via bank-1 CSR_MBIST_CTRL_EXT (0x14)
+      req_csr_bank = 1'b1;
+      bus_txn(1'b1, 1'b1, 4'h4, 32'h0000_0008, st_ext, oerr);
+      req_csr_bank = 1'b0;
+      csr_wr(CSR_CTRL, 32'h8000_0034); // cmd_only | clr | mbist_start
+      wait (mbist_busy);
+      wait (mbist_done && !mbist_busy);
+      repeat (2) @(posedge clk);
+      req_csr_bank = 1'b1;
+      bus_txn(1'b1, 1'b0, 4'h5, 32'd0, st_ext, oerr);
+      bus_txn(1'b1, 1'b0, 4'h6, 32'd0, mcyc, oerr);
+      bus_txn(1'b1, 1'b0, 4'h7, 32'd0, icyc, oerr);
+      req_csr_bank = 1'b0;
+      check_cond(!mbist_fail && st_ext[6] === 1'b1 && st_ext[18:12] === 7'd0 &&
+                 mcyc === 32'd1680 && icyc === 32'd16,
+                 "mbist_7bg_sweep_clean_cycles");
+
+      // Single bg=6 run via CTRL[31] preserves bg_sel=6
+      req_csr_bank = 1'b1;
+      bus_txn(1'b1, 1'b1, 4'h4, 32'h0000_0006, st_ext, oerr); // single bg=6, all_bg_en=0
+      req_csr_bank = 1'b0;
+      csr_wr(CSR_CTRL, 32'h8000_0034);
+      wait (mbist_busy);
+      wait (mbist_done && !mbist_busy);
+      repeat (2) @(posedge clk);
+      req_csr_bank = 1'b1;
+      bus_txn(1'b1, 1'b0, 4'h5, 32'd0, st_ext, oerr);
+      req_csr_bank = 1'b0;
+      check_cond(!mbist_fail && st_ext[5:3] === 3'd6 && st_ext[6] === 1'b0,
+                 "mbist_single_bg6_via_cmd_only");
+    end
+
     $display("SUMMARY: memshield_sys passed=%0d failed=%0d", pass_cnt, fail_cnt);
     if (fail_cnt != 0) $fatal(1, "System testbench failed");
     $finish;

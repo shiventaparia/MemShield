@@ -86,6 +86,7 @@ module memshield_ctrl #(
   localparam [3:0] CSR_RAW_ECC_LAST    = 4'hF;
 
   // Extended CSR bank 1 ({req_csr_bank, req_addr[3:0]} -> 5'h10..5'h1F; AXI 0x1080..0x10BC)
+  localparam [4:0] CSR_MBIST_CTRL_EXT  = 5'h14;
   localparam [4:0] CSR_MBIST_STAT_EXT  = 5'h15;
   localparam [4:0] CSR_MBIST_MARCH_CYC = 5'h16;
   localparam [4:0] CSR_MBIST_INIT_CYC  = 5'h17;
@@ -105,7 +106,8 @@ module memshield_ctrl #(
   reg [2:0]        state_q;
   reg              scrub_en_q;
   reg              demand_scrub_en_q;
-  reg [1:0]        mbist_bg_sel_q;
+  reg [2:0]        mbist_bg_sel_q;
+  reg              mbist_all_bg_q;
   reg [15:0]       scrub_interval_q;
 
   // Saturating telemetry counters
@@ -231,7 +233,11 @@ module memshield_ctrl #(
   wire [2:0]        mbist_fail_elem;
   wire [38:0]       mbist_fail_mask;
   wire [11:0]       mbist_fail_cnt;
-  wire [1:0]        mbist_bg_last_done;
+  wire [2:0]        mbist_bg_cur;
+  wire [2:0]        mbist_bg_last_done;
+  wire              mbist_bg_all_done;
+  wire [6:0]        mbist_bg_fail_mask;
+  wire [2:0]        mbist_first_fail_bg;
   wire [31:0]       mbist_march_cyc;
   wire [31:0]       mbist_init_cyc;
 
@@ -256,33 +262,39 @@ module memshield_ctrl #(
     .err_o      (dec_err_o)
   );
 
-  // March C- MBIST engine (operates on raw 39-bit codewords)
+  // March C- MBIST engine (operates on raw 39-bit codewords, 7 backgrounds)
   memshield_mbist #(
     .ADDR_W (ADDR_W),
-    .DATA_W (39)
+    .DATA_W (39),
+    .NUM_BG (7)
   ) u_mbist (
-    .clk        (clk),
-    .rst_n      (rst_n),
-    .start      (cmd_mbist_start),
-    .abort      (cmd_mbist_abort),
-    .clr_status (cmd_clr_alerts),
-    .bg_sel     (req_wdata[31] ? mbist_bg_sel_q : req_wdata[8:7]),
-    .sram_req   (mbist_sram_req),
-    .sram_we    (mbist_sram_we),
-    .sram_addr  (mbist_sram_addr),
-    .sram_wdata (mbist_sram_wdata),
-    .sram_rdata (sram_rdata_sa),
-    .busy       (mbist_busy),
-    .done       (mbist_done),
-    .fail       (mbist_fail),
-    .elem       (mbist_elem),
-    .fail_addr  (mbist_fail_addr),
-    .fail_elem  (mbist_fail_elem),
-    .fail_mask  (mbist_fail_mask),
-    .fail_cnt   (mbist_fail_cnt),
-    .bg_last_done (mbist_bg_last_done),
-    .march_cyc  (mbist_march_cyc),
-    .init_cyc   (mbist_init_cyc)
+    .clk             (clk),
+    .rst_n           (rst_n),
+    .start           (cmd_mbist_start),
+    .abort           (cmd_mbist_abort),
+    .clr_status      (cmd_clr_alerts),
+    .bg_sel          (req_wdata[31] ? mbist_bg_sel_q : {1'b0, req_wdata[8:7]}),
+    .all_bg_en       (mbist_all_bg_q),
+    .sram_req        (mbist_sram_req),
+    .sram_we         (mbist_sram_we),
+    .sram_addr       (mbist_sram_addr),
+    .sram_wdata      (mbist_sram_wdata),
+    .sram_rdata      (sram_rdata_sa),
+    .busy            (mbist_busy),
+    .done            (mbist_done),
+    .fail            (mbist_fail),
+    .elem            (mbist_elem),
+    .fail_addr       (mbist_fail_addr),
+    .fail_elem       (mbist_fail_elem),
+    .fail_mask       (mbist_fail_mask),
+    .fail_cnt        (mbist_fail_cnt),
+    .bg_cur          (mbist_bg_cur),
+    .bg_last_done    (mbist_bg_last_done),
+    .bg_all_done     (mbist_bg_all_done),
+    .bg_fail_mask    (mbist_bg_fail_mask),
+    .first_fail_bg   (mbist_first_fail_bg),
+    .march_cyc       (mbist_march_cyc),
+    .init_cyc        (mbist_init_cyc)
   );
 
   // Background scrubber scheduler
@@ -361,10 +373,10 @@ module memshield_ctrl #(
   reg [31:0] csr_rdata;
   always @(*) begin
     case (csr_addr_ext)
-      {1'b0, CSR_CTRL}:            csr_rdata = {23'd0, mbist_bg_sel_q, 5'd0,
+      {1'b0, CSR_CTRL}:            csr_rdata = {23'd0, mbist_bg_sel_q[1:0], 5'd0,
                                                 demand_scrub_en_q, scrub_en_q};
       {1'b0, CSR_STATUS}:          csr_rdata = {7'd0, mbist_aborted_q, mbist_seq_q,
-                                                1'b0, mbist_bg_last_done, mbist_start_rej_q,
+                                                mbist_bg_last_done, mbist_start_rej_q,
                                                 inj_arm_q, mbist_elem,
                                                 scrub_addr_ext[3:0], last_err_type_q,
                                                 ue_alert_q, ce_alert_q, scrub_busy_i,
@@ -386,9 +398,11 @@ module memshield_ctrl #(
       {1'b0, CSR_VERSION}:         csr_rdata = VERSION_WORD;
       {1'b0, CSR_CONFIG}:          csr_rdata = {8'd7, 8'd32, DEPTH[15:0]};
       {1'b0, CSR_RAW_ECC_LAST}:    csr_rdata = {25'd0, raw_ecc_last_q};
-      CSR_MBIST_STAT_EXT:          csr_rdata = {8'd0, mbist_aborted_q, 1'b0, 10'd0,
-                                                mbist_seq_q, mbist_start_rej_q, 1'b0,
-                                                1'b0, mbist_bg_last_done, 1'b0, mbist_bg_sel_q};
+      CSR_MBIST_CTRL_EXT:          csr_rdata = {28'd0, mbist_all_bg_q, mbist_bg_sel_q};
+      CSR_MBIST_STAT_EXT:          csr_rdata = {8'd0, mbist_aborted_q, (mbist_elem == 3'd6),
+                                                mbist_first_fail_bg, mbist_bg_fail_mask,
+                                                mbist_seq_q, mbist_start_rej_q, mbist_bg_all_done,
+                                                mbist_bg_last_done, mbist_bg_cur};
       CSR_MBIST_MARCH_CYC:         csr_rdata = mbist_march_cyc;
       CSR_MBIST_INIT_CYC:          csr_rdata = mbist_init_cyc;
       CSR_VERSION_EXT:             csr_rdata = VERSION_EXT_WORD;
@@ -402,7 +416,8 @@ module memshield_ctrl #(
       state_q               <= ST_IDLE;
       scrub_en_q            <= 1'b0;
       demand_scrub_en_q     <= 1'b1;
-      mbist_bg_sel_q        <= 2'b00;
+      mbist_bg_sel_q        <= 3'd0;
+      mbist_all_bg_q        <= 1'b0;
       scrub_interval_q      <= 16'd16;
       ce_cnt_q              <= 16'd0;
       ue_cnt_q              <= 16'd0;
@@ -465,7 +480,13 @@ module memshield_ctrl #(
             if (!req_wdata[31] && !cmd_mbist_rej) begin
               scrub_en_q        <= req_wdata[0];
               demand_scrub_en_q <= req_wdata[1];
-              mbist_bg_sel_q    <= req_wdata[8:7];
+              mbist_bg_sel_q    <= {1'b0, req_wdata[8:7]};
+            end
+          end
+          CSR_MBIST_CTRL_EXT: begin
+            if (!mbist_busy) begin
+              mbist_bg_sel_q <= (req_wdata[2:0] <= 3'd6) ? req_wdata[2:0] : 3'd0;
+              mbist_all_bg_q <= req_wdata[3];
             end
           end
           {1'b0, CSR_SCRUB_INTERVAL}: scrub_interval_q <= req_wdata[15:0];

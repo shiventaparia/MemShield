@@ -20,7 +20,8 @@ module mbist_faults_tb;
   reg              start = 1'b0;
   reg              abort = 1'b0;
   reg              clr_status = 1'b0;
-  reg  [1:0]       bg_sel = 2'b00;
+  reg  [2:0]       bg_sel = 3'd0;
+  reg              all_bg_en = 1'b0;
 
   wire             sram_req, sram_we;
   wire [ADDR_W-1:0] sram_addr;
@@ -31,7 +32,9 @@ module mbist_faults_tb;
   wire [ADDR_W-1:0] fail_addr;
   wire [DATA_W-1:0] fail_mask;
   wire [11:0]      fail_cnt;
-  wire [1:0]       bg_last_done;
+  wire [2:0]       bg_cur, bg_last_done, first_fail_bg;
+  wire             bg_all_done;
+  wire [6:0]       bg_fail_mask;
   wire [31:0]      march_cyc, init_cyc;
 
   reg  [3:0]       fault_mode = 4'd0;
@@ -45,30 +48,36 @@ module mbist_faults_tb;
 
   memshield_mbist #(
     .ADDR_W (ADDR_W),
-    .DATA_W (DATA_W)
+    .DATA_W (DATA_W),
+    .NUM_BG (7)
   ) u_dut (
-    .clk        (clk),
-    .rst_n      (rst_n),
-    .start      (start),
-    .abort      (abort),
-    .clr_status (clr_status),
-    .bg_sel     (bg_sel),
-    .sram_req   (sram_req),
-    .sram_we    (sram_we),
-    .sram_addr  (sram_addr),
-    .sram_wdata (sram_wdata),
-    .sram_rdata (sram_rdata),
-    .busy       (busy),
-    .done       (done),
-    .fail       (fail),
-    .elem       (elem),
-    .fail_addr  (fail_addr),
-    .fail_elem  (fail_elem),
-    .fail_mask  (fail_mask),
-    .fail_cnt   (fail_cnt),
-    .bg_last_done (bg_last_done),
-    .march_cyc  (march_cyc),
-    .init_cyc   (init_cyc)
+    .clk             (clk),
+    .rst_n           (rst_n),
+    .start           (start),
+    .abort           (abort),
+    .clr_status      (clr_status),
+    .bg_sel          (bg_sel),
+    .all_bg_en       (all_bg_en),
+    .sram_req        (sram_req),
+    .sram_we         (sram_we),
+    .sram_addr       (sram_addr),
+    .sram_wdata      (sram_wdata),
+    .sram_rdata      (sram_rdata),
+    .busy            (busy),
+    .done            (done),
+    .fail            (fail),
+    .elem            (elem),
+    .fail_addr       (fail_addr),
+    .fail_elem       (fail_elem),
+    .fail_mask       (fail_mask),
+    .fail_cnt        (fail_cnt),
+    .bg_cur          (bg_cur),
+    .bg_last_done    (bg_last_done),
+    .bg_all_done     (bg_all_done),
+    .bg_fail_mask    (bg_fail_mask),
+    .first_fail_bg   (first_fail_bg),
+    .march_cyc       (march_cyc),
+    .init_cyc        (init_cyc)
   );
 
   sram_fault_model #(
@@ -112,7 +121,8 @@ module mbist_faults_tb;
       agg_addr    = aaddr;
       agg_bit     = abit;
       agg_on_fall = afall;
-      bg_sel      = bg;
+      bg_sel      = {1'b0, bg};
+      all_bg_en   = 1'b0;
 
       rst_n = 1'b0;
       start = 1'b0;
