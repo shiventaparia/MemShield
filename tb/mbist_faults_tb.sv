@@ -189,6 +189,21 @@ module mbist_faults_tb;
     run_case("fault_free_bg1_alt",      4'd0, 4'd0,  6'd0,  4'd0,  6'd0, 1'b0, 2'b01, 1'b0);
     run_case("cfid1_adj_bg1_hit",       4'd7, 4'd6,  6'd1,  4'd6,  6'd0, 1'b0, 2'b01, 1'b1);
 
+    // bg=6 separates data bits (0..31) from ECC check bits (32..38)
+    fault_mode = 4'd7; fault_addr = 4'd6; fault_bit = 6'd35;
+    agg_addr = 4'd6; agg_bit = 6'd0; agg_on_fall = 1'b0;
+    bg_sel = 3'd6; all_bg_en = 1'b0;
+    rst_n = 1'b0; start = 1'b0; @(posedge clk); @(posedge clk); rst_n = 1'b1; @(posedge clk);
+    start = 1'b1; @(posedge clk); start = 1'b0;
+    cyc = 0; while (!done && cyc < 500) begin @(posedge clk); cyc = cyc + 1; end
+    if (done && fail && march_cyc === 32'd240 && init_cyc === 32'd16) begin
+      $display("PASS: cfid1_data_ecc_bg6_hit fail=%b cyc=%0d march=%0d init=%0d", fail, cyc, march_cyc, init_cyc);
+      cases_pass = cases_pass + 1;
+    end else begin
+      $display("FAIL: cfid1_data_ecc_bg6_hit done=%b fail=%b", done, fail);
+      cases_fail = cases_fail + 1;
+    end
+
     $display("SUMMARY: mbist_faults passed=%0d failed=%0d", cases_pass, cases_fail);
     if (cases_fail != 0) $fatal(1, "MBIST fault detection suite failed");
     $finish;

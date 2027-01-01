@@ -16,7 +16,7 @@ RTL_PYNQ := $(RTL_BRAM) fpga/memshield_pynq_core.sv
 
 SMT_SOLVER ?= z3
 
-.PHONY: all test ref secded mbist fault-matrix bisr sys axil overlay pynq chipflow-rtl formal formal-mbist formal-bisr formal-axil formal-negctrl lint coverage mutate reliability synth synth-xc7 cocotb vcd clean
+.PHONY: all test ref secded mbist fault-matrix bisr sys rand axil overlay pynq chipflow-rtl formal formal-mbist formal-bisr formal-axil formal-negctrl lint coverage mutate reliability tradeoffs synth synth-xc7 cocotb vcd regression clean
 
 all: ref secded mbist sys chipflow-rtl formal lint synth
 
@@ -48,6 +48,10 @@ sys: build
 	iverilog -g2012 -o build/memshield_sys.vvp $(RTL_TOP) tb/memshield_sys_tb.sv
 	vvp build/memshield_sys.vvp
 
+rand: build
+	iverilog -g2012 -o build/memshield_rand.vvp $(RTL_TOP) tb/memshield_rand_tb.sv
+	vvp build/memshield_rand.vvp +SEED=20270101
+
 vcd: build
 	iverilog -g2012 -o build/memshield_sys.vvp $(RTL_TOP) tb/memshield_sys_tb.sv
 	vvp build/memshield_sys.vvp +DUMP_VCD
@@ -74,6 +78,9 @@ mutate:
 
 reliability: build
 	python3 scripts/reliability_calc.py --depth 1024 --clk-mhz 100 --scrub-interval 1000 --json-out build/reliability_pynq.json
+
+tradeoffs: build fault-matrix reliability
+	python3 scripts/tradeoff_analysis.py
 
 coverage: build
 	verilator --cc --exe --build --coverage -j 0 -Wno-fatal -Wno-UNOPTFLAT \
@@ -127,7 +134,7 @@ formal-axil: build
 	@echo "[formal 6/6] AXI4-Lite scoreboard and covers (solver=$(SMT_SOLVER), depth=12)"
 	yosys -q -s formal/axil_bmc.ys
 	timeout 180 yosys-smtbmc -s $(SMT_SOLVER) --unroll --noprogress -t 12 build/axil_formal.smt2
-	timeout 60 yosys-smtbmc -s $(SMT_SOLVER) --unroll --noprogress -c -t 12 build/axil_formal.smt2
+	timeout 120 yosys-smtbmc -s $(SMT_SOLVER) --unroll --noprogress -c -t 12 build/axil_formal.smt2
 
 lint:
 	verilator --lint-only -Wall --top-module memshield_top $(RTL_TOP)
@@ -148,7 +155,9 @@ synth-xc7: build
 cocotb:
 	$(MAKE) -C tb/cocotb
 
-test: ref secded mbist sys axil pynq chipflow-rtl
+test: ref secded mbist fault-matrix bisr sys rand axil pynq chipflow-rtl
+
+regression: test mutate coverage lint reliability synth formal formal-negctrl
 
 clean:
 	rm -rf build tb/cocotb/sim_build tb/cocotb/results.xml

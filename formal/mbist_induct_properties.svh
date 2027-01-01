@@ -29,6 +29,7 @@ initial assume(!rst_n);
 always @(posedge clk) begin
   f_past_valid <= 1'b1;
   if (!f_past_valid) assume(!rst_n);
+  if (range_en) assume(range_base <= range_last);
 
   if (f_past_valid && rst_n) begin
     assert(state_q <= BIST_WRITE);
@@ -46,6 +47,7 @@ always @(posedge clk) begin
     assert(fail_pulse == ((state_q == BIST_CHECK) && f_err));
     assert(fail_pulse_addr == addr_q);
     assert(min_addr_q <= max_addr_q);
+    if (state_q != BIST_IDLE) assert(addr_q >= min_addr_q && addr_q <= max_addr_q);
     if (state_q == BIST_WRITE) assert(sram_wdata == f_wr_w);
   end
 

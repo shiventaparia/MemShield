@@ -30,37 +30,42 @@ jobs:
           z3 --version
           command -v yices-smt2 || true
 
-      - name: Install cocotb
+      - name: Install cocotb (pinned)
         run: |
           python3 -m venv "$RUNNER_TEMP/venv"
-          "$RUNNER_TEMP/venv/bin/pip" install --upgrade pip "cocotb>=1.8,<2.0" pytest
+          "$RUNNER_TEMP/venv/bin/pip" install --upgrade pip "cocotb==1.9.2" "pytest==8.3.4"
           echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+          iverilog -V | head -n 1
+          python3 --version
 
       - name: Golden Python SECDED(39,32) reference
         run: make ref
 
-      - name: Exhaustive SECDED, March C- fault matrix, system, AXI4-Lite, PYNQ-Z2 & chipflow RTL benches
-        run: make secded mbist sys axil pynq chipflow-rtl
+      - name: Exhaustive SECDED, March C- 7-BG, fault matrix, BISR, system, random, AXI4-Lite, PYNQ-Z2 & chipflow RTL
+        run: make secded mbist fault-matrix bisr sys rand axil pynq chipflow-rtl
 
-      - name: Mutation suite (kills 12/12 injected RTL bugs)
+      - name: Mutation suite (22 targeted RTL bugs across Phases 1-5)
         run: make mutate
 
       - name: Verilator code coverage (incl. real 0xFFFF counter saturation)
         run: make coverage
 
-      - name: Reliability & scrubber-sizing calculator
+      - name: Reliability & bounded scrubber-sizing calculator
         run: make reliability
 
       - name: Cocotb full-controller verification suite
         run: make cocotb
 
-      - name: Formal proofs (SECDED unbounded + MBIST, controller and AXI BMC)
+      - name: Formal proofs (SECDED unbounded + MBIST k-induct/full + BISR k-induct + scrubber + ctrl + data + AXI)
         run: |
           if command -v yices-smt2 >/dev/null 2>&1; then
             make formal SMT_SOLVER=yices
           else
             make formal SMT_SOLVER=z3
           fi
+
+      - name: Formal negative controls (8 deliberate RTL mutants must fail formal)
+        run: make formal-negctrl
 
       - name: Verilator lint (-Wall)
         run: make lint

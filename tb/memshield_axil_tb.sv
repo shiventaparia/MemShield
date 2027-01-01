@@ -262,6 +262,61 @@ module memshield_axil_tb;
       check(b_resp === 2'b10, "axi_wstrb_partial_csr_slverr");
     end
 
+    // 8. Phase 6: Randomized AXI4-Lite ordering, backpressure (bready/rready), and WSTRB
+    begin : b_axi_rand
+      integer rseed, it, ord, bwait, rwait, bad_r, widx;
+      reg [31:0] amodel [0:15];
+      reg [31:0] wd, rd_v, exp_v;
+      reg [3:0]  ws;
+      reg [1:0]  br, rr2;
+      rseed = 424242;
+      bad_r = 0;
+      axi_wr(CSR_BASE + 16'h00, 32'h0000_0032, 2'd0);
+      axi_wr(CSR_BASE + 16'h2C, 32'd0, 2'd0);
+      for (it = 0; it < 16; it = it + 1) begin
+        amodel[it] = 32'h0102_0304 ^ (it * 32'h1111_0001);
+        axi_wr(it[15:0] << 2, amodel[it], 2'd0);
+      end
+      for (it = 0; it < 120; it = it + 1) begin
+        widx  = ($random(rseed) & 32'h7FFFFFFF) % 16;
+        ord   = ($random(rseed) & 32'h7FFFFFFF) % 3;
+        ws    = $random(rseed) & 4'hF;
+        wd    = $random(rseed);
+        bwait = ($random(rseed) & 32'h7FFFFFFF) % 4;
+        rwait = ($random(rseed) & 32'h7FFFFFFF) % 4;
+        if (it & 1) begin
+          bready = 1'b0;
+          axi_wr_strb(widx[15:0] << 2, wd, ws, ord[1:0], br);
+          // Hold bvalid under bready=0 backpressure and assert bresp stability
+          repeat (bwait) begin
+            @(posedge clk);
+            if (!bvalid || bresp !== br) bad_r = bad_r + 1;
+          end
+          @(negedge clk); bready = 1'b1;
+          @(posedge clk);
+          amodel[widx] = {ws[3] ? wd[31:24] : amodel[widx][31:24],
+                          ws[2] ? wd[23:16] : amodel[widx][23:16],
+                          ws[1] ? wd[15:8]  : amodel[widx][15:8],
+                          ws[0] ? wd[7:0]   : amodel[widx][7:0]};
+          if (br !== 2'b00) bad_r = bad_r + 1;
+        end else begin
+          rready = 1'b0;
+          axi_rd(widx[15:0] << 2, rd_v, rr2);
+          exp_v = amodel[widx];
+          // Hold rvalid under rready=0 backpressure and assert rdata/rresp stability
+          repeat (rwait) begin
+            @(posedge clk);
+            if (!rvalid || rresp !== rr2 || rdata !== rd_v) bad_r = bad_r + 1;
+          end
+          @(negedge clk); rready = 1'b1;
+          @(posedge clk);
+          if (rr2 !== 2'b00 || rd_v !== exp_v) bad_r = bad_r + 1;
+        end
+      end
+      bready = 1'b1; rready = 1'b1;
+      check(bad_r == 0, "axi_rand_order_backpressure_120");
+    end
+
     $display("SUMMARY: memshield_axil passed=%0d failed=%0d", pass_cnt, fail_cnt);
     if (fail_cnt != 0) $fatal(1, "AXI4-Lite testbench failed");
     $finish;
