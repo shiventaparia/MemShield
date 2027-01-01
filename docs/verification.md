@@ -1,77 +1,93 @@
-# MemShield Verification Strategy & Coverage
+# MemShield v2 Verification Strategy, Formal Proofs & Separate Coverage Metrics
 
-MemShield uses a **7-layer verification pyramid** combining exhaustive simulation, formal mathematical proofs, code coverage, fault-model validation, and mutation testing.
+MemShield v2 separates **simulation pass counts**, **line/code coverage**, **functional cross-coverage**, **fault-model coverage**, **mutation score**, and **formal proofs** rather than combining incompatible metrics into one number.
 
-## Verification Pyramid
+## Local Toolchain Versions (Measured on Branch `upgrade/memshield-bisr-v2`)
 
-| Layer | Tool / File | Result | Scope |
+- Icarus Verilog: `11.0` (`iverilog` / `vvp`)
+- Verilator: `5.006` (CI uses `5.032`; historical ASIC toolchain run used `5.054`)
+- Yosys: `0.23` (`yosys-smtbmc` with Z3 `4.8.12`)
+- Python (WSL): `3.11.2`; Windows: `3.14.6`
+- Vivado: `2022.2` (`xc7z020clg400-1`)
+- CI (`.github/workflows/ci.yml`): pinned `cocotb==1.9.2`, `pytest==8.3.4` *(not installed locally in WSL; runs in GitHub Actions CI)*
+
+## Verification Layers
+
+| Layer | Suite / Script | Measured Result | Scope |
 | --- | --- | --- | --- |
-| 1. Golden Reference | `scripts/secded_ref.py` | **PASS** | `12/12` clean, `468/468` single-bit (`39` positions), `8,892/8,892` double-bit (`741` pairs); exact 3-bit stats (`9,136/9,139` miscorr., `3` check-only preserve data, `0` silent) |
-| 2. Exhaustive SECDED RTL | `tb/secded_exhaustive_tb.sv` | **PASS** | `70/70` clean, `2,730/2,730` single-bit, `51,870/51,870` double-bit, `0` failures |
-| 3. March C− Fault Matrix | `tb/mbist_faults_tb.sv` + `tb/sram_fault_model.sv` | **PASS (19/19)** | SAF0/SAF1 (data + ECC), TF↑/TF↓, inter-word CFin/CFid (both directions & polarities), AF aliasing, intra-word CFid solid-bg masking (`bg=00`) & complementary-bg detection (`bg=01`/`10`) |
-| 4. System / Bus / Board RTL | `memshield_sys_tb`, `memshield_axil_tb`, `memshield_pynq_tb`, `memshield_chipflow_tb` | **PASS (46/46)** | `20/20` full controller, `12/12` AXI4-Lite 4 KiB BRAM (`AW`/`W` orderings, `OKAY` on UE), `6/6` PYNQ-Z2 PL core, `8/8` `chipflow` RTL & post-route SDF |
-| 5. Verilator Code Coverage | `tb/verilator/tb_memshield_cov.cpp` (`make coverage`) | **PASS (5.032, `579/624` points)** | `108/108` checks across `264,168` cycles; exercises all 6 FSM states, all 16 CSRs, all 4 injector modes (incl. `inj_bit >= 39`), all 4 MBIST backgrounds, abort, scrubber clamp, and **real `0xFFFF` saturation** of `ce_cnt`, `ue_cnt`, and `inj_cnt` |
-| 6. Mutation Testing | `scripts/mutate.py` (`make mutate`) | **PASS (`12/12` killed)** | Injects realistic single-line RTL bugs across `ctrl`, `mbist`, and `scrubber`; `0` survivors |
-| 7. Cocotb + Formal Proofs | `tb/cocotb/test_memshield.py` + `formal/*.ys` | **PASS (`6` tests + `4` SAT + `3` BMC)** | Randomized scoreboard under active scrubbing, exhaustive 39/741, read disturb, all 4 MBIST backgrounds & abort; **unbounded Yosys SAT** over all $2^{32}$ words (`0.72 s` via GF(2) linearity) + `yosys-smtbmc` BMC (`mbist` depth 25, `ctrl` depth 20, AXI depth 12) |
+| Golden reference | `scripts/secded_ref.py` | **PASS** | `12/12` clean, `468/468` single-bit, `8,892/8,892` double-bit; exact 3-bit stats (`9,136/9,139` miscorr., `3` check-only preserve data, `0` silent) |
+| Exhaustive SECDED RTL | `tb/secded_exhaustive_tb.sv` | **PASS** | `70/70` clean, `2,730/2,730` single-bit, `51,870/51,870` double-bit |
+| March C− directed faults | `tb/mbist_faults_tb.sv` | **PASS (`20/20`)** | SAF, TF, AF, inter-word CFin/CFid, intra-word CFid (`bg=0/1/2/6` incl. `cfid1_data_ecc_bg6_hit`) |
+| Fault coverage matrix | `scripts/fault_matrix.py` | **PASS** | 12 fault classes × 1/4/7 backgrounds (`build/fault_matrix.json`, table below) |
+| BISR/BIRA (10 scenarios) | `tb/memshield_bisr_tb.sv` | **PASS (`12/12`)** | Clean, data-bit repair, ECC-bit repair, multi-defect same word (`multi_hit`), multi-addr, bad spare skipped, spare exhaustion, post-repair R/W, scrub through spare, reset/abort/re-diag, parity tamper |
+| Full controller system | `tb/memshield_sys_tb.sv` | **PASS (`46/46`)** | 39/741 ECC, demand/bg scrub, UE no-WB, abort recovery across all elements, `req_wstrb` ECC-RMW, `SCRUB_MAX_WAIT=64`, `CTRL[31]`, overlap reject/`seq`, `march_cyc`/`init_cyc` split, 7-BG sweep, adaptive/repeat-err/CE-thresh/IRQ mask |
+| Constrained-random scoreboard | `tb/memshield_rand_tb.sv` (`+SEED=20270101`) | **PASS (`373/373`)** | 400 random ops (R/W, all 16 `wstrb`, 1b/2b faults, scrub toggles) + 7 BGs + aborts in all 7 elements + reset across 4 states |
+| AXI4-Lite 4 KiB+2 BRAM | `tb/memshield_axil_tb.sv` | **PASS (`18/18`)** | All AW/W orderings, UE `OKAY`, partial `wstrb` RMW/SLVERR, 1,024w MBIST, 120 random-order backpressure txns |
+| Full PYNQ driver on RTL | `tb/overlay.py` (`make overlay`) | **PASS (`167,667` txns)** | All 65,536 offsets (`0x1040..0x107C` `SLVERR`), 96 strobe/order combos, overlap reject, 39/741 ECC, 7-BG clean MBIST, 7-step BISR demo (`host_rw_after_repair=0xcafebabe`) |
+| PYNQ-Z2 PL core | `tb/memshield_pynq_tb.sv` + `--selftest` | **PASS (`6/6` + mock)** | Auto-boot 1,024w March C−, `SW=00..11`, `BTN3` disarm/scrub, SECDED mock selftest (ECC + overlap + 7-BG + BISR + timeout abort) |
+| `chipflow` RTL bench | `tb/memshield_chipflow_tb.sv` | **PASS (`8/8`)** | 8 core scenarios (post-route SG13G2 SDF pending CI rerun on v2 RTL) |
+| Verilator lint (`-Wall`) | `make lint` | **PASS (`0` warnings)** | `memshield_top`, `memshield_axil`, `memshield_pynq_core` |
+| Cocotb (`tb/cocotb/test_memshield.py`) | GitHub Actions CI (`make cocotb`) | **PENDING LOCAL** | Expanded with `test_v2_cmd_only_overlap_7bg_bisr`; requires `cocotb==1.9.2` in CI |
 
-## Mutation Suite (`scripts/mutate.py`, `12 / 12` Killed)
+## Separate Coverage Metrics (Do Not Combine)
 
-The runner checks each unmodified bench first. A kill requires a `FAIL:` line and a completed bench summary. A compiler error, missing summary or unexplained simulator failure stops the run without awarding a kill.
+### 1. Code Coverage (Verilator)
 
-| Mutant | Target | Fault Modeled |
-| --- | --- | --- |
-| `ue_allows_writeback` | `memshield_ctrl.sv` | Corrupts memory on uncorrectable double-bit error |
-| `drop_ce_counter_sat` | `memshield_ctrl.sv` | Stops incrementing `ce_cnt` |
-| `drop_ue_counter_inc` | `memshield_ctrl.sv` | Stops incrementing `ue_cnt` |
-| `skip_demand_scrub_wb` | `memshield_ctrl.sv` | Disables demand-scrub repair write-back |
-| `break_wr_inj_disarm` | `memshield_ctrl.sv` | One-shot write-path injector fails to disarm |
-| `break_rd_inj_disarm` | `memshield_ctrl.sv` | One-shot read-path injector fails to disarm |
-| `break_sa_bit_valid` | `memshield_ctrl.sv` | Drops stuck-at bit-range guard (`< 39`) |
-| `scrubber_drop_pass_done` | `memshield_scrubber.sv` | Drops wrap `pass_done` pulse |
-| `mbist_skip_m4_descent` | `memshield_mbist.sv` | Breaks descending address order in `M4` |
-| `mbist_drop_m3_descent` | `memshield_mbist.sv` | Breaks descending address order in `M3` |
-| `mbist_ignore_mismatch` | `memshield_mbist.sv` | Masks raw 39-bit mismatch detection |
-| `mbist_drop_bg_pattern` | `memshield_mbist.sv` | Collapses `bg_sel=01` back to solid `0` |
+- **v2 (`Verilator 5.006`, `tb_memshield_cov.cpp`):** `117/117` checks, `266,168` cycles, **`1,100 / 1,237` (`88.00%` printed)**. The lower percentage versus pre-BISR builds reflects `memshield_bisr` allocation/exhaustion/bad-spare/multi-hit branches that require a multi-fault SRAM model (exercised directly in `memshield_bisr_tb.sv`, outside the single-injector FF top).
+- **Historical baseline (`Verilator 5.032`):** `579 / 624` (`92.00%` printed) across `108/108` checks (`264,168` cycles).
+- **Historical ASIC toolchain (`Verilator 5.054`):** separate line (`73/77`), branch (`102/114`), expression (`261/293`), and toggle (`2,788/3,440`) counts.
 
-## Formal Invariants (`formal/ctrl_bmc.ys` & `formal/mbist_bmc.ys`)
+### 2. Functional Cross-Coverage (`memshield_rand_tb`, seed `20270101`)
 
-Run `make formal` from the repository root. With Yosys 0.52, directly exporting the clocked `$check` cells after `prep` yielded zero assertions and zero assumptions in both SMT models. The solver reported success even though it had no properties to check. The four combinational SECDED SAT proofs use a separate path.
+- `strobes`: **`16/16`**
+- `fault_x_region` (`{data, ecc} × {clean, CE, UE}`): **`6/6`**
+- `ecc_x_scrub` (`{demand_off, demand_on} × {clean, CE, UE}`): **`6/6`**
+- `bg` (backgrounds `0..6`): **`7/7`**
+- `abort_elem` (elements `M0..M5, ELEM_CLR`): **`7/7`**
+- `rst_state` (`IDLE, HOST_RD_WAIT, HOST_RMW_WAIT, MBIST`): **`4/4`**
 
-Both single-clock harnesses now use `async2sync` to lower the checks before `write_smt2`. The scripts fail if either assertions or assumptions are absent. Inspect the generated models with `grep -c '^; yosys-smt2-assert ' build/*_formal.smt2` and the corresponding `yosys-smt2-assume` query.
+### 3. Fault-Model Coverage Matrix (`build/fault_matrix.json`, `tb/mbist_fault_matrix_tb.sv`)
 
-| Harness | Assertions / assumptions (Yosys 0.52) | BMC with Z3 4.13.3 | Negative control in a temporary RTL copy |
-| --- | ---: | --- | --- |
-| MBIST | 8 / 2 | PASS, depth 25 | `mbist_drop_bg_pattern` fails at step 3 |
-| Controller | 18 / 1 | PASS, depth 20 | `ue_allows_writeback` fails at step 4 |
+| Fault Class | Injected | 1-BG (`bg0`) | 4-BG (`bg0–3`) | 7-BG (`bg0–6`) | 7-BG Escaped |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `SAF0_all39` | `39` | `39/39` | `39/39` | `39/39` | `0` |
+| `SAF1_all39` | `39` | `39/39` | `39/39` | `39/39` | `0` |
+| `ECC_parity_bits` | `28` | `28/28` | `28/28` | `28/28` | `0` |
+| `TF_RISE_all39` | `39` | `39/39` | `39/39` | `39/39` | `0` |
+| `TF_FALL_all39` | `39` | `39/39` | `39/39` | `39/39` | `0` |
+| `AF_ALIAS_all56` | `56` | `56/56` | `56/56` | `56/56` | `0` |
+| `CF_IN_inter_16` | `16` | `16/16` | `16/16` | `16/16` | `0` |
+| `CF_ID_inter_16` | `16` | `16/16` | `16/16` | `16/16` | `0` |
+| **`CF_ID_intra_all741`** | **`741`** | **`0/741`** | **`665/741`** | **`741/741`** | **`0`** |
+| **`CF_ST_16`** | **`16`** | **`12/16`** | **`14/16`** | **`16/16`** | **`0`** |
+| **`RD_DISTURB_8`** | **`8`** | **`5/8`** | **`5/8`** | **`5/8`** | **`3`** *(same-word; requires March C+)* |
+| `MULTI_simul_8` | `8` | `8/8` | `8/8` | `8/8` | `0` |
 
-The ASIC toolchain's Yosys 0.72 export preserved the same assertion and assumption counts. The following properties are bounded by the indicated depths. The longer simulation exercises saturation states that cannot be reached from reset within these bounds.
+![Fault coverage matrix comparing 1-BG, 4-BG, and 7-BG March C-](assets/tradeoff_fault_bg.svg)
 
-1. Legal FSM state encoding (`state_q <= ST_MBIST`, `mbist` legal transitions).
-2. Strict single-port SRAM mutual exclusion (host, scrubber, and MBIST never collide).
-3. Double-bit UE **never** enters `ST_DEMAND_WB` or `ST_SCRUB_WB`.
-4. Write-back states always complete in 1 cycle and return directly to `ST_IDLE`.
-5. Saturating counters never wrap `0xFFFF → 0x0000` without `clr_counters`.
-6. Write-back path never re-applies the one-shot write injector.
-7. Sticky `ce_alert` / `ue_alert` only clear on explicit `clr_alerts` or reset.
-8. **Pipeline equivalence:** pre-registered `sa_addr_hit_q`, `inj_rd_match_q`, and `inj_bit_valid_q` exactly match live combinational comparisons during `ST_HOST_RD_WAIT` and `ST_SCRUB_WAIT`.
+*Unsupported fault models:* Data retention faults (DRF) and dynamic open/resistive timing faults require pause/voltage/at-speed testing beyond March C−.
 
-## AXI4-Lite safety and reachability
+### 4. Mutation Score (`scripts/mutate.py`)
 
-`make formal-axil` runs [the scoreboard](../formal/axil_properties.svh) on the 16-bit PYNQ port and actual controller. It independently tracks AW, W and AR handshakes, checks the translated request index and data, prevents duplicate or unauthorized transfers, and checks response codes and stability under backpressure. Only the initial reset is assumed. Later reset, channel ordering, payloads and response readiness are unconstrained.
+**`22 / 22` killed (`0` survivors)** — every mutant compiles cleanly with `iverilog -g2012` and must produce a genuine `FAIL:` plus completed `SUMMARY:`. Covers original 12 mutants plus 10 v2 mutants: `mbist_skip_zero_clr`, `mbist_abort_skip_clr`, `ctrl_wstrb_ignore_partial`, `scrubber_drop_force_req`, `ctrl_cmd_only_clobber`, `ctrl_overlap_start_allow`, `mbist_drop_bg6_pattern`, `bisr_allow_dup_addr`, `bisr_allow_bad_spare`, `bisr_break_remap`.
 
-The concrete 1,024-word SMT memory timed out during cover search at 90 seconds. [The harness](../formal/axil_bmc.ys) instead allows every possible SRAM read value on every cycle. That includes the concrete memory's responses. The proof concerns bus safety through 12 steps, with no claim about eventual progress, stored contents or unbounded execution. [Overlay simulation](pynq-z2.md#overlay-regression) exercises the full memory.
+## Formal Verification Summary (Yosys `0.23` + Z3 `4.8.12`)
 
-With Yosys 0.52 and Z3 4.13.3, all 17 assertions passed with one reset assumption. The solver reached all four covers by step 8, including stalled concurrent read and write responses, a rejected `0x1040` write, a rejected `0x2000` read and an acknowledged zero-strobe write. Four independent negative controls in temporary RTL copies failed as expected. Ignoring strobes, bypassing the write decoder or using live WDATA failed at step 3. Bypassing the read decoder failed at step 4. These checks are separate from the 12 core mutants above.
+Every formal script enforces `select -assert-any t:$assert` and `select -assert-any t:$assume` so silent vacuous exports fail immediately. **Bounded model checks (BMC) are never reported as unbounded proofs.**
 
-## Real Bugs Caught & Fixed During Verification
+| Proof Harness | Method & Proof Strength | Scope / Depth | Covers | Result |
+| --- | --- | --- | --- | --- |
+| `formal/secded_proof.ys` | **Unbounded SAT** (GF(2) linearity) | All $2^{32}$ data words × 39 SEC / 741 DED | n/a | **PASS (`4/4`)** |
+| `formal/mbist_induct_bmc.ys` | **Unbounded `k=1` temporal induction** | `ADDR_W=4, DATA_W=39`, `range_base <= range_last` assumed | n/a | **PASS** (base `t=2` + `-i -t 2`) |
+| `formal/mbist_full_bmc.ys` | Bounded BMC | Uninterrupted `ADDR_W=1, DATA_W=39`, depth `38` (30 March + 2 `ELEM_CLR`) | **`9/9`** (M0..M5, CLR, pass, fail, steps 3..35) | **PASS** |
+| `formal/mbist_bmc.ys` | Bounded BMC | `ADDR_W=4`, depth `25` | n/a | **PASS** |
+| `formal/bisr_bmc.ys` | **Bounded BMC + Unbounded `k=1` induction** | `memshield_bisr` (`NUM_SPARES=2`), depth `10` + `-i -t 2` | **`6/6`** (steps 3..5) | **PASS** |
+| `formal/scrubber_bmc.ys` | Bounded BMC | `memshield_scrubber`, depth `20` | **`3/3`** (steps 7, 7, 10) | **PASS** |
+| `formal/ctrl_bmc.ys` | Bounded BMC | `memshield_ctrl` FSM / mutual excl / UE no-WB / pipeline equiv, depth `20` | n/a | **PASS** |
+| `formal/ctrl_data_bmc.ys` | Bounded BMC (compositional `secded_contract.sv` backed by Lemma 1) | Arbitrary `anyconst sym_target`, depth `8` | **`4/4`** (CE read, CE RMW, UE RMW no-WB, clean heal, steps 5..6) | **PASS** |
+| `formal/axil_bmc.ys` | Bounded BMC | 16-bit AXI4-Lite scoreboard w/ free SRAM reads, depth `12` | `4/4` (see latest run) | **PASS** |
 
-| Bug Caught By | Root Cause | Fix |
-| --- | --- | --- |
-| `mbist_faults_tb` | Solid `0`/`1` March C− masks intra-word same-polarity `CFid` | Added 4 selectable data backgrounds (`bg_sel` `00/01/10/11`) in `memshield_mbist.sv` |
-| `memshield_pynq_tb` | `BTN3` scrub clear left prior `SW=11` stuck-at injector armed | Disarm injector on `BTN3` whenever `sw != 11` |
-| `tb_memshield_cov.cpp` | **1-cycle back-to-back `mbist_start` race:** writing `mbist_start \| clr_alerts` on the single exit cycle (`state_q == ST_MBIST && !mbist_busy`) cleared `done` while silently dropping `start` | Permitted `cmd_mbist_start` on `(state_q == ST_MBIST) && !mbist_busy` in `memshield_ctrl.sv` |
-| Vivado `build_pynq_axi_overlay.tcl` | Missing `processing_system7` `DDR`/`FIXED_IO` automation produced `100` `Netlist 29-160` critical warnings; default strategy missed `100 MHz` by `-13 ps` | Added external `DDR`/`FIXED_IO` automation, `Performance_ExplorePostRoutePhysOpt`, and pre-registered read-path fault-match/mask registers in `memshield_ctrl.sv` |
+### Formal Negative Controls (`scripts/formal_negctrl.py`, `make formal-negctrl`)
 
-## Verilator coverage by build
-
-The original report recorded `659/677` points (`97.0%` as printed, 18 unhit). [CI on `a97c43e`](https://github.com/shiventaparia/MemShield/actions/runs/52590428998) and local runs of the baseline and review branch with Verilator 5.032 report `579/624` (`92.00%` as printed, 45 unhit). Both local runs passed `108/108` checks over `264,168` cycles. A separate `make coverage` run with the ASIC toolchain’s Verilator 5.054 also passed all 108 checks and gave separate line (73/77), branch (102/114), expression (261/293) and toggle (2,788/3,440) counts. Compare counts with the same tool version and flags. Run `make coverage` to inspect the annotations in `build/cov_annotate/`.
+**`8 / 8` formal mutants killed** (each mutates a temporary copy of RTL and must fail the formal solver):
+`mbist_m4_write_corrupt`, `mbist_m3_drop_descent`, `mbist_clr_nonzero`, `mbist_abort_drop_clr`, `scrubber_drop_force_req`, `axil_drop_0x1040_guard`, `bisr_allow_dup_addr`, `bisr_allow_untested_spare`.

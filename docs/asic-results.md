@@ -145,6 +145,36 @@ The archived and revised LibreLane final warning summaries match. Global placeme
 
 ## Known Signoff Blockers (`chipflow`)
 
-- `parasitic_validation`: OpenRCX extraction rules are the PDK's; no independent silicon or field-solver correlation.
+- `parasitic_validation`: OpenRCX extraction rules are the PDK's; no independent silicon or field-solver correlation. Replaying the same SPEF through OpenSTA validates repeatability only, **not** independent extraction accuracy.
 - `simulation`: Icarus ignores SDF `TIMINGCHECK` entries (`1,027` at `c198b77`, `1,069` at `894517c`); setup and hold are covered by static timing only.
 - `development mode`: macro-only flow (no pad ring, SRAM hard macro, submission bundle, or foundry precheck).
+
+## v2 Pre-P&R Architectural Trade-Off Analysis (`A–E`, Identical Yosys `0.23` Runs)
+
+> **Status note:** LibreLane / OpenROAD / KLayout / Magic / Netgen / `chipflow` / Nix are not installed on the local workstation, so **IHP SG13G2 physical RTL-to-GDS has NOT yet been rerun on the revised v2 RTL** (`upgrade/memshield-bisr-v2`). `chip.toml` preserves `CTS_DISTANCE_BETWEEN_BUFFERS = 180`, all timing constraints, and includes `rtl/memshield_bisr.sv` and `req_csr_bank` for dispatch via `.github/workflows/asic-chipflow.yml`.
+
+Reproduced by `make tradeoffs` (`scripts/tradeoff_analysis.py`, `build/tradeoffs.json`): **measured pre-place-and-route synthesis only** (not silicon or routed area).
+
+| Config | Description | Generic `memshield_top` (`DEPTH=16`) | Generic FFs | XC7 `memshield_axil` (`DEPTH=1,024`) | XC7 FFs | XC7 BRAM |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| **A** | Baseline (`531719a`) | `7,513` | `1,067` | `967` est. LCs | `553` | `3×RAMB18E1` (1.5 tiles) |
+| **B** | v2 Enhanced MBIST + Recovery (`0` spares) | `9,636` | `1,303` | `1,644` est. LCs | `813` | `3×RAMB18E1` (1.5 tiles) |
+| **C** | v2 + BISR (`1` spare) | `10,135` (`+5.2%` vs B) | `1,377` | `1,761` est. LCs | `862` | `2×RAMB36E1` (2.0 tiles) |
+| **D** | v2 + BISR (`2` spares) | `10,357` (`+7.5%` vs B) | `1,428` | `1,904` est. LCs | `881` | `2×RAMB36E1` (2.0 tiles) |
+| **E** | v2 + BISR (`4` spares) | `10,806` (`+12.1%` vs B) | `1,532` | `1,939` est. LCs | `919` | `2×RAMB36E1` (2.0 tiles) |
+
+*Two real hardware findings from this sweep:*
+1. Rewriting `rtl/memshield_sram_ff.sv` with explicit per-word `generate` storage eliminated Yosys `memory_map`'s power-of-two padding (`17 → 32` words = `1,248` FFs), saving `585` FFs and `~2,724` generic cells on Config C alone (and `1,433` cells even on Config B).
+2. Crossing `1,024 → 1,025+` words on Xilinx 7-series shifts BRAM inference from `3×RAMB18E1` (`1.5` tiles) to `2×RAMB36E1` (`2.0` tiles) because Block RAM depth jumps from `1024` to `2048` (`+0.5` BRAM tile fixed cost for `1, 2,` or `4` spares).
+
+![Pre-P&R area overhead across configurations A-E](assets/tradeoff_area_spares.svg)
+
+### Test Duration Comparison (`1,024` Words @ `100 MHz`, Exact Cycle Formula)
+
+| Mode | March Cycles | Recovery (`ELEM_CLR`) Cycles | Total Duration (µs) |
+| --- | ---: | ---: | ---: |
+| v1 1-BG (raw, no recovery) | `15,360` | `0` | `153.60` |
+| v2 1-BG + zero-init | `15,360` | `1,024` | `163.84` |
+| v2 4-BG + zero-init | `61,440` | `1,024` | `624.64` |
+| v2 7-BG + zero-init | `107,520` | `1,024` | `1,085.44` |
+

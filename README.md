@@ -1,119 +1,79 @@
-# MemShield
+# MemShield v2
 
 [![CI](https://github.com/shiventaparia/MemShield/actions/workflows/ci.yml/badge.svg)](https://github.com/shiventaparia/MemShield/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 ![Target: PYNQ-Z2](https://img.shields.io/badge/FPGA-PYNQ--Z2%20(xc7z020)-green.svg)
 ![PDK: IHP SG13G2](https://img.shields.io/badge/ASIC-IHP%20SG13G2%20(chipflow)-orange.svg)
 
-32-bit **SECDED(39,32) ECC memory controller** with **March C− MBIST**, **autonomous background & demand scrubbing**, **programmable fault injection**, **formal proofs**, **Verilator coverage**, **`12/12` mutation testing**, **cocotb verification**, **PYNQ-Z2 FPGA support (4 KiB ECC Block RAM + AXI4-Lite + standalone bitstream)**, and an **IHP SG13G2 RTL-to-GDS flow** via [`chipflow`](https://github.com/noslacklabs/tapeout-automation).
+A parameterized **32-bit SECDED(39,32) fault-tolerant memory controller** featuring **ECC-safe partial-write RMW**, **7-background March C− MBIST with deterministic zero-init recovery**, **word-level Built-In Self-Repair (BISR/BIRA)** with parity-protected spare mapping, **bounded anti-starvation autonomous scrubbing**, **formal proofs** (unbounded SAT + `k=1` induction + bounded BMC), **`22/22` mutation testing**, **Vivado 2022.2 PYNQ-Z2 builds**, and an **IHP SG13G2 RTL-to-GDS flow** via [`chipflow`](https://github.com/noslacklabs/tapeout-automation) (`signoff_ready: false`).
 
-![MemShield architecture block diagram](docs/assets/architecture.svg)
+![MemShield v2 architecture block diagram](docs/assets/architecture.svg)
 
-## Architecture & Original Additions
+## Upstream Attribution vs. Original Contributions
 
-| Block | Source | Role |
+| Module | Source | Role |
 | --- | --- | --- |
-| `prim_secded_39_32_enc` / `dec` | [OpenTitan](https://github.com/lowRISC/opentitan/tree/master/hw/ip/prim/rtl) (Apache-2.0, verbatim) | Odd-weight-column Hsiao (39,32) SECDED encoder & decoder (single shared pair: `82` + `236` generic cells) |
-| `memshield_ctrl` | Original | 6-state host-priority arbiter, pipelined 1-cycle CE repair (`wb_data_q`), strict UE non-writeback, 16×32-bit CSRs, saturating telemetry counters |
-| `memshield_scrubber` | Original | Autonomous periodic & one-shot background scrubber sweeping all words without starving the host |
-| `memshield_mbist` | Original | Canonical 6-element 10N **March C−** engine testing raw 39-bit codewords (data + ECC parity bitcells) with 4 selectable data backgrounds (`00`/`2A`/`33`/`0F`) |
-| Fault injector | Original (inside `memshield_ctrl`) | One-shot write-path XOR (SEU/MBU), one-shot read-path XOR (disturb), persistent single-cell stuck-at (live BIST self-test) |
-| `memshield_sram_ff` | Original | Synthesizable single-port 1-cycle sync-read FF array (`16 × 39` default for ASIC macro synthesis) |
-| `memshield_sram_bram` | Original | Block-RAM-inferring single-port `1,024 × 39` (4 KiB + ECC) array for Xilinx 7-series / PYNQ-Z2 (`1×RAMB36E1 + 1×RAMB18E1`) |
-| `memshield_axil` & `memshield_pynq_z2` | Original | 32-bit AXI4-Lite slave (`OKAY` on UE for safe PYNQ MMIO) + standalone PL-only PYNQ-Z2 switch/button/RGB demo |
+| `prim_secded_39_32_enc` / `dec` | [OpenTitan](https://github.com/lowRISC/opentitan/tree/master/hw/ip/prim/rtl) (Apache-2.0, **verbatim**) | Odd-weight-column Hsiao (39,32) SECDED encoder & decoder (single shared pair: `82` + `236` generic cells) |
+| `memshield_ctrl` | **Original** | 7-state arbiter FSM, ECC-safe `req_wstrb` RMW, UE non-writeback, bank 0 (`0x1000..103C`) + bank 1 (`0x1080..10BC`) CSRs, `CTRL[31]` `cmd_only`, overlap rejection & `mbist_seq`, `IRQ_MASK`, repeat-error & CE threshold tracking |
+| `memshield_mbist` | **Original** | 7-background March C− on raw 39-bit codewords (`741/741` intra-word `CFid`), range-scoped spare testing, mandatory `ELEM_CLR` zero-codeword recovery sweep, split `march_cyc` / `init_cyc` |
+| `memshield_bisr` | **Original** | Parameterized word-level BIRA & BISR (`NUM_SPARES=0/1/2/4`), spare-first testing, duplicate suppression (`multi_hit`), even-parity FF repair table (**volatile**, not eFuse/OTP), diagnostic bypass & post-repair verification |
+| `memshield_scrubber` | **Original** | Periodic / one-shot scrub with registered `defer_hit_q`, `SCRUB_MAX_WAIT=64` anti-starvation, high-priority mode, adaptive CE-rate tightening |
+| `memshield_sram_ff` / `bram` | **Original** | Exact-depth FF array (eliminates Yosys `2^N` padding for non-power-of-two BISR depths) + Xilinx 7-series Block RAM wrapper |
+| `memshield_axil` / `pynq` | **Original** | Hardened AXI4-Lite slave (`0x1040..107C` `SLVERR`, strobe/alignment protection, `OKAY` on UE reads) + Python MMIO driver, Jupyter demo & standalone PL bitstream |
 
-See [docs/architecture.md](docs/architecture.md) for the FSM table, complete 16-register CSR map, and word-oriented March C− data-background analysis.
+## Bugs Found & Fixed (v1 → v2)
+
+| Defect | Root Cause | Permanent Fix |
+| --- | --- | --- |
+| AXI4-Lite aliasing & strobe overwrite | `0x1040` triggered MBIST, `0x2000` aliased word 0, `WSTRB=0/1` overwrote full words | Integrated PR #2 strict address decode (`0x1040..107C` `SLVERR`), independent `WSTRB`, core ECC-safe RMW |
+| Overlapping MBIST false-pass | Second `run_mbist()` could report prior test's `done`/`pass` | Reject busy starts with `SLVERR` + `STATUS[16]`, 4-bit `mbist_seq`, `bg_last_done` check & `recover_mbist()` |
+| Post-MBIST ECC corruption | Raw non-zero March patterns left words generating CE/UE | Mandatory `ELEM_CLR` zero-codeword recovery sweep on completion & abort (`march_cyc` / `init_cyc` split) |
+| Timeout cleanup & stale injector | Aborted driver calls left MBIST busy / injector armed | Exception-safe `try/finally` abort, bounded polling, injector disarm & `CTRL` restore |
+| Non-vacuous formal M4 gap | Depth-25 `ADDR_W=4` BMC missed M4 pattern bugs | Unbounded `k=1` induction (`mbist_induct`), full 32-cyc `ADDR_W=1` BMC (`9/9` covers), `8/8` formal negative controls |
+| Yosys `17→32`-word FF padding | `memory_map` padded non-power-of-two BISR depths | Explicit per-word `generate` storage in `memshield_sram_ff.sv` (`−585` FFs on 1-spare config) |
+| Scrubber timing path (`−1.156 ns`) | Combinational 16-bit `defer_cnt_q >= MAX_WAIT` hit `RAMB36E1/DIADI` | Registered `defer_hit_q` in `memshield_scrubber.sv` |
+
+## Measured Verification & Coverage Summary
+
+All metrics are reported **separately** (never combined):
+
+| Suite / Metric | Result | Details |
+| --- | --- | --- |
+| `ref` + `secded` | **PASS** | `12/12` + `468/468` + `8,892/8,892` (Python) · `70` + `2,730` + `51,870` (Icarus); 3-bit: `9,136/9,139` miscorr., `3` check-only safe, `0` silent |
+| Directed & System RTL | **PASS** | `mbist 20/20` · `bisr 12/12` (10 scenarios) · `sys 46/46` · `axil 18/18` · `pynq 6/6` + SECDED mock · `chipflow-rtl 8/8` |
+| Full PYNQ Driver (`make overlay`) | **PASS (`167,667` txns)** | All `65,536` offsets, `96` strobe/order combos, `39/741` ECC, 7-BG clean MBIST, **7-step BISR demo** on `1,026×39b` RTL |
+| Constrained-Random (`make rand`) | **PASS (`373/373`)** | Seed `20270101`; functional cross-cov: `strobes 16/16`, `fault×region 6/6`, `ecc×scrub 6/6`, `bg 7/7`, `abort_elem 7/7`, `rst_state 4/4` |
+| Fault Matrix (`make fault-matrix`) | **PASS** | `SAF/TF/AF/CFin/CFid-inter/MULTI`: 100% · **`CFid-intra`: `0/741 → 665/741 → 741/741` (7-BG)** · `CFst`: `16/16` · `RD_DISTURB`: **`5/8`** (3 same-word escapes; needs March C+) |
+| Code Coverage (`make coverage`) | **`1,100/1,237` (`88.00%`)** | Verilator `5.006` (`117/117` checks, `266,168` ticks); BISR multi-fault branches covered in `memshield_bisr_tb` |
+| Mutation Testing (`make mutate`) | **`22/22` killed** | `0` survivors across `ctrl`, `mbist`, `scrubber`, `bisr` (each compiled cleanly & caught via `FAIL:`) |
+| Formal Proofs (`make formal`) | **PASS (`9` harnesses)** | Unbounded SAT (`secded`, `4/4`), **unbounded `k=1` induction** (`mbist_induct`, `bisr`), bounded BMC (`mbist_full` d=38 `9/9` covers, `scrubber` d=20 `3/3`, `ctrl` d=20, `ctrl_data` d=8 `4/4`, `axil` d=12 `4/4`) |
+| Formal Negctrl (`make formal-negctrl`) | **`8/8` killed** | Kills `mbist_m4_write_corrupt`, `mbist_m3_drop_descent`, `mbist_clr_nonzero`, `mbist_abort_drop_clr`, `scrubber_drop_force_req`, `bisr_allow_untested_spare`, `bisr_allow_dup_addr`, `axil_drop_0x1040_guard` |
+| Lint (`make lint`) | **PASS (`0` warnings)** | Verilator `-Wall` clean on `memshield_top`, `memshield_axil`, `memshield_pynq_core` |
+| Cocotb (`make cocotb`) | **CI only (`cocotb==1.9.2`)** | Expanded with `test_v2_cmd_only_overlap_7bg_bisr`; not installed locally |
+
+## Hardware Synthesis & Physical Status
+
+- **PYNQ-Z2 PL-only v2 (`xc7z020clg400-1`, Vivado 2022.2, `NUM_SPARES=0`):** **`772` LUTs, `489` FFs, `1.5` BRAM, `WNS=+0.307 ns`, `WHS=+0.122 ns` (`~103.2 MHz`), `0.231 W` — bitstream built, timing closed** *(physical board run pending)*.
+- **PYNQ-Z2 PS7+AXI v2 (`NUM_SPARES=2`, `1,026×39b`):** **`2,000` LUTs, `1,370` FFs, `2.5` BRAM, `WNS=-0.699 ns` @ 100 MHz (`~93.5 MHz` est. Fmax), `0` DRC errors** — halted before copying `.bit`/`.hwh` due to 14-level `awaddr_q → BISR → inj_wr_match → DIADI[0]` path (see [docs/pynq-z2.md](docs/pynq-z2.md)).
+- **IHP SG13G2 ASIC (`chipflow` / LibreLane):** **Archived `15eb45d` passed `24/24` required dev checks** (`8,538` cells, `251,791 µm²` die, `5.512 mW` @ 50 MHz, root fanout `4 ≤ 8`, **`signoff_ready: false`**). **Revised v2 RTL has NOT yet been rerun through physical SG13G2 locally** (tools unavailable; run via `.github/workflows/asic-chipflow.yml`). Pre-P&R Yosys `0.23` trade-off sweep A–E is in [docs/asic-results.md](docs/asic-results.md).
+
+![Pre-P&R area overhead across configurations A-E](docs/assets/tradeoff_area_spares.svg)
+
+## Reproduce in One Command
+
+```sh
+make regression overlay tradeoffs   # Full sim + 22 mutants + Verilator cov + reliability + Yosys A-E + formal + 8 negctrl + lint
+make vcd && python3 scripts/render_docs.py
+```
 
 ## Documentation Map
 
-- [docs/architecture.md](docs/architecture.md) — FSM table, 16-register CSR map, March C− backgrounds & triple-bit characterization
-- [docs/verification.md](docs/verification.md) — 7-layer verification pyramid, Verilator coverage by tool version, `12/12` mutants, formal invariants & bugs caught
-- [docs/reliability.md](docs/reliability.md) — analytical SER / MTTF / scrubber-sizing study (`1.54×10¹⁰×` UE risk reduction at `0.20%` idle bandwidth)
-- [docs/pynq-z2.md](docs/pynq-z2.md) & [docs/bringup-jan7.md](docs/bringup-jan7.md) — pinout, Vivado XC7Z020 results, RGB LED demo & Jan 7 hardware bring-up checklist
-- [docs/asic-results.md](docs/asic-results.md) — IHP SG13G2 `chipflow` / LibreLane die area, 3-corner OpenSTA timing, DRC/LVS & SDF probe results
+- [docs/architecture.md](docs/architecture.md) — FSM, BISR flow & translation examples, complete bank 0 + bank 1 CSR map, 7-BG March C−, SECDED matrix
+- [docs/verification.md](docs/verification.md) — tool versions, separate coverage metrics, fault matrix, formal proofs & negative controls
+- [docs/reliability.md](docs/reliability.md) — idle vs. `SCRUB_MAX_WAIT=64` bounded analytical reliability & sweep table
+- [docs/pynq-z2.md](docs/pynq-z2.md) — Vivado 2022.2 v2 vs. v1 results, `167,667`-txn overlay report, pinout & LED guide
+- [docs/asic-results.md](docs/asic-results.md) — archived `15eb45d` (`24/24`) & `894517c` (`23/24`) SG13G2 results + Yosys A–E trade-offs
 
-## Verification Summary
+## License & Attribution
 
-CI workflow [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs on every push (detailed breakdown in [docs/verification.md](docs/verification.md)):
-
-| Suite | Result | What It Proves |
-| --- | --- | --- |
-| Python golden reference (`scripts/secded_ref.py`) | **PASS** | `12/12` clean, `468/468` single-bit (`39` positions), `8,892/8,892` double-bit (`741` pairs); exact 3-bit stats (`9,136/9,139` miscorr., `3` check-only preserve data, `0` silent) |
-| Exhaustive Icarus RTL (`secded_exhaustive_tb`) | **PASS** | `70/70` clean, `2,730/2,730` single-bit, `51,870/51,870` double-bit, `0` failures |
-| Full-controller system (`memshield_sys_tb`) | **PASS (20/20)** | All `39` single-bit + all `741` double-bit faults through `memshield_top`, demand & background scrub on ECC check bits, UE non-writeback, host priority under continuous scrub, stuck-at-1 caught by March C−, MBIST abort |
-| March C− fault matrix (`mbist_faults_tb`) | **PASS (19/19)** | SAF0/SAF1 (data + ECC), TF↑/TF↓, inter-word CFin/CFid (both directions, rise & fall), AF aliasing, plus intra-word CFid solid-bg masking (`bg=00`) and complementary-bg detection (`bg=01`/`10`) |
-| `chipflow` RTL / SDF bench (`memshield_chipflow_tb`) | **PASS (8/8)** | Passes on RTL and all 4 routed gate-level runs (`nodelay`, `sdf-min`, `sdf-typ`, `sdf-max`) |
-| AXI4-Lite 4 KiB BRAM (`memshield_axil_tb`) | **PASS (12/12)** | Simultaneous / `AW`-then-`W` / `W`-then-`AW`, CE heal, UE `OKAY` response + `irq_ue`, 1,024-word March C− pass & stuck-at catch |
-| [PYNQ driver on RTL](docs/pynq-z2.md#overlay-regression) (`make overlay`) | **PASS** | All 65,536 offsets, write strobes and response stalls, then the notebook routine on the 1,024-word BRAM model |
-| AXI scoreboard (`make formal-axil`) | **PASS** | 17 assertions to depth 12 and 4 reachable covers with arbitrary SRAM read data |
-| PYNQ-Z2 PL core (`memshield_pynq_tb`) | **PASS (6/6)** | Auto-boot 1,024-word March C−, `SW=00/01/10/11` fault demos, RGB LED health telemetry, `BTN3` disarm & scrub |
-| Verilator code coverage (`make coverage`) | **PASS (5.032)** | `579/624` points ([CI run](https://github.com/shiventaparia/MemShield/actions/runs/52590428998)), `108/108` checks across `264,168` cycles incl. real `0xFFFF` saturation of `ce_cnt`, `ue_cnt`, and `inj_cnt` |
-| Mutation suite (`scripts/mutate.py`) | **PASS (`12/12`)** | Kills `12/12` injected single-line bugs across `ctrl`, `mbist`, and `scrubber` (`0` survivors) |
-| Cocotb v1.9.2 (`tb/cocotb/test_memshield.py`) | **PASS (6/6)** | Scoreboard under active scrub, exhaustive 39/741, bg scrub + March C−, read disturb & all CSRs, all 4 MBIST backgrounds & abort |
-| Formal SECDED proof (`formal/secded_proof.ys`) | **PASS (4/4)** | Unbounded Yosys SAT proof (0.72 s) over **all $2^{32}$ data words** via GF(2) linearity: zero-error, full linearity, all 39 SEC, all 741 DED |
-| Formal BMC (`mbist_formal`, `ctrl_formal`) | **PASS** | `yosys-smtbmc` + `z3`/`yices2`: MBIST depth 25 (8 assertions), controller depth 20 (18 assertions) — legal FSM, mutual exclusion, UE non-writeback, saturation, pipeline equivalence |
-| Verilator lint (`-Wall`) | **PASS** | `0` warnings, `0` errors across `memshield_top`, `memshield_axil`, and `memshield_pynq_core` |
-
-## PYNQ-Z2 FPGA Results (`xc7z020clg400-1`, Vivado 2022.2)
-
-**Build scope.** The Vivado measurements below predate the AXI address and strobe checks. [New simulation and XC7 mapping results](docs/pynq-z2.md#overlay-regression) cover the revised RTL. Rebuilding and routing the overlay in Vivado and testing on a physical board remain pending.
-
-Complete board pinout, switch/button/RGB LED demo guide, Python MMIO driver ([`pynq/memshield_pynq.py`](pynq/memshield_pynq.py)), Jupyter notebook ([`pynq/MemShield_Demo.ipynb`](pynq/MemShield_Demo.ipynb)), and Jan 7 bring-up checklist ([docs/bringup-jan7.md](docs/bringup-jan7.md)) are in [docs/pynq-z2.md](docs/pynq-z2.md).
-
-| Build (4 KiB = `1,024 × 39b` BRAM) | LUTs | FFs | BRAM | DSP | `WNS` / `WHS` @ 100 MHz | `Fmax` | Power | Status |
-| --- | ---: | ---: | ---: | ---: | :---: | ---: | ---: | --- |
-| `memshield_pynq_z2` (PL-only demo + PLL) | **`722`** (`1.36%`) | `458` (`0.43%`) | `1.5` | `0` | **`+1.054`** / `+0.122 ns` | **`~111.8 MHz`** | `0.231 W` | Bitstream built (`0` errors) |
-| `memshield_axil` (OOC AXI4-Lite IP) | **`897`** (`1.69%`) | `532` (`0.50%`) | `1.5` | `0` | `+0.108` / `+0.143 ns` | **`101.09 MHz`** | `0.121 W` | Routed (`0` errors) |
-| `memshield_bd_wrapper` (PS7 + AXI overlay) | **`1,301`** (`2.45%`) | `1,035` (`0.97%`) | `1.5` | `0` | **`+0.250`** / `+0.057 ns` | `~102.6 MHz` | `1.682 W` | `.bit` + `.hwh` built (`0` errors) |
-
-See [docs/pynq-z2.md](docs/pynq-z2.md) for critical-path details and SHA-256 hashes of both archived bitstreams.
-
-## IHP SG13G2 ASIC Results (`chipflow` / LibreLane)
-
-**24/24 required checks passed** in an isolated Linux build of [`15eb45d`](https://github.com/shiventaparia/MemShield/tree/15eb45d) at 20 ns / 50 MHz. Clock-tree synthesis inserted four intermediate buffers. Root fanout fell from 16 to 4 with the Liberty limit unchanged at 8. OpenSTA reported zero slew, capacitance, fanout, setup or hold violations at all three corners.
-
-| Build | Logic/FF/buffer cells | Power (typ, 50 MHz) | Setup slack (fast / typ / slow) | Slow-corner Fmax estimate | DRC / LVS | Checks |
-| --- | ---: | ---: | ---: | ---: | :---: | ---: |
-| [`894517c`, Actions run 52586739903](https://github.com/shiventaparia/MemShield/actions/runs/52586739903) | 8,534 | 5.491 mW | +11.43 / +9.70 / +6.06 ns | 71.74 MHz | 0 / match | 23/24 |
-| [`15eb45d`, local chipflow output](docs/reports/sg13g2-15eb45d.json) | 8,538 | 5.512 mW | +11.44 / +9.82 / +6.26 ns | 72.80 MHz | 0 / match | **24/24** |
-
-Both builds have a 251,791 µm² die and a 230,890 µm² core. The revised layout passed 8/8 cases without delays and at each of the three SDF corners. **`signoff_ready: false`** still applies to this development macro. See [measured results, limitations and reproduction steps](docs/asic-results.md#clock-tree-comparison).
-
-![Archived IHP SG13G2 layout at 894517c](docs/assets/memshield_gds.png)
-
-*Archived layout at `894517c`.*
-
-## SECDED(39,32) Matrix & Simulation Waveforms
-
-![Hsiao SECDED(39,32) parity-check matrix](docs/assets/secded_matrix.svg)
-
-![Single-bit fault correction and demand scrub waveform](docs/assets/waveform_ecc_scrub.svg)
-
-![March C- MBIST stuck-at fault detection waveform](docs/assets/waveform_mbist_saf.svg)
-
-## Reproducing Locally
-
-```sh
-# RTL simulations, reference model, mutation suite, Verilator coverage, reliability calc, lint & synthesis
-make ref secded mbist sys axil pynq chipflow-rtl mutate coverage reliability lint synth
-
-# Generate VCD traces and render architecture / matrix / waveform SVGs
-make vcd
-python3 scripts/render_docs.py
-
-# Formal proofs (Yosys SAT + yosys-smtbmc with z3 or yices)
-make formal
-
-# Cocotb full-controller verification suite (cocotb 1.8 / 1.9.x)
-make cocotb
-
-# ASIC RTL-to-GDS after the pinned toolchain setup in docs/asic-results.md
-chipflow build chip.toml --json > build_chipflow.json
-chipflow report . --format html --out chipflow_report.html
-```
-
-## Attribution & License
-
-Licensed under the Apache License, Version 2.0 ([LICENSE](LICENSE), [NOTICE](NOTICE)).
-OpenTitan `prim_secded_39_32_enc.sv` and `prim_secded_39_32_dec.sv` are redistributed verbatim under Apache-2.0 from [lowRISC/opentitan](https://github.com/lowRISC/opentitan).
-The RTL-to-GDS workflow uses [NoSlack Labs `chipflow`](https://github.com/noslacklabs/tapeout-automation) (Apache-2.0).
+Apache License, Version 2.0 ([LICENSE](LICENSE), [NOTICE](NOTICE)). `prim_secded_39_32_enc.sv` / `prim_secded_39_32_dec.sv` redistributed verbatim from [lowRISC/opentitan](https://github.com/lowRISC/opentitan). ASIC workflow uses [NoSlack Labs `chipflow`](https://github.com/noslacklabs/tapeout-automation).
