@@ -48,6 +48,7 @@ module memshield_sys_tb;
   reg         req_is_csr = 1'b0;
   reg  [3:0]  req_addr = 4'd0;
   reg  [31:0] req_wdata = 32'd0;
+  reg  [3:0]  req_wstrb = 4'hF;
   wire        rsp_valid;
   wire [31:0] rsp_rdata;
   wire [1:0]  rsp_err;
@@ -66,6 +67,7 @@ module memshield_sys_tb;
     .req_is_csr (req_is_csr),
     .req_addr   (req_addr),
     .req_wdata  (req_wdata),
+    .req_wstrb  (req_wstrb),
     .rsp_valid  (rsp_valid),
     .rsp_rdata  (rsp_rdata),
     .rsp_err    (rsp_err),
@@ -92,6 +94,7 @@ module memshield_sys_tb;
       req_is_csr = 1'b0;
       req_addr   = 4'd0;
       req_wdata  = 32'd0;
+      req_wstrb  = 4'hF;
       rst_n      = 1'b0;
       repeat (4) @(posedge clk);
       @(negedge clk);
@@ -385,6 +388,74 @@ module memshield_sys_tb;
         end
       end
       check_cond(ok_cases == tot_cases && tot_cases == 10, "mbist_abort_all_elems_rw_clean");
+    end
+
+    // 14. Phase 1.3: Core req_wstrb (all 16 strobes clean & with old CE, UE abort, WSTRB=0 no-op)
+    begin : b_core_wstrb
+      integer si, ok_c, ok_ce;
+      reg [31:0] bw, nw, ew;
+      reg [1:0]  we;
+      ok_c = 0; ok_ce = 0;
+      bw = 32'h1234_5678;
+      nw = 32'hA5B6_C7D8;
+      csr_wr(CSR_INJ_CTRL, 32'd0);
+      for (si = 0; si < 16; si = si + 1) begin
+        ew = {si[3] ? nw[31:24] : bw[31:24],
+              si[2] ? nw[23:16] : bw[23:16],
+              si[1] ? nw[15:8]  : bw[15:8],
+              si[0] ? nw[7:0]   : bw[7:0]};
+        // Clean
+        csr_wr(CSR_CTRL, 32'h0000_0032);
+        mem_wr(4'd8, bw);
+        req_wstrb = si[3:0];
+        bus_txn(1'b0, 1'b1, 4'd8, nw, rval, we);
+        req_wstrb = 4'hF;
+        mem_rd(4'd8, rval, rerr);
+        csr_rd(CSR_SCRUB_CNT, tmp);
+        if (we === 2'b00 && rval === ew && rerr === 2'b00 && tmp[15:0] === 16'd0)
+          ok_c = ok_c + 1;
+        else
+          $display("FAIL: core_wstrb_clean s=%b we=%b got=%08h exp=%08h fix=%0d",
+                   si[3:0], we, rval, ew, tmp[15:0]);
+        // Old word has 1-bit fault (bit 9)
+        csr_wr(CSR_CTRL, 32'h0000_0032);
+        arm_inj(2'b01, 1'b1, 4'd8, 39'd1 << 9, 6'd0, 1'b0);
+        mem_wr(4'd8, bw);
+        req_wstrb = si[3:0];
+        bus_txn(1'b0, 1'b1, 4'd8, nw, rval, we);
+        req_wstrb = 4'hF;
+        mem_rd(4'd8, rval, rerr);
+        if (rval === ew && rerr === ((si == 0) ? 2'b01 : 2'b00) &&
+            ((si == 0 || si == 15) ? 1'b1 : (we === 2'b01)))
+          ok_ce = ok_ce + 1;
+        else
+          $display("FAIL: core_wstrb_ce s=%b we=%b got=%08h exp=%08h rerr=%b",
+                   si[3:0], we, rval, ew, rerr);
+      end
+      check_cond(ok_c == 16, "core_wstrb_all_16_clean");
+      check_cond(ok_ce == 16, "core_wstrb_all_16_old_ce");
+
+      // WSTRB=0 must not consume write injector or overwrite word
+      csr_wr(CSR_CTRL, 32'h0000_0032);
+      arm_inj(2'b01, 1'b1, 4'd8, 39'd1 << 0, 6'd0, 1'b0);
+      req_wstrb = 4'h0;
+      bus_txn(1'b0, 1'b1, 4'd8, 32'hFFFF_FFFF, rval, we);
+      req_wstrb = 4'hF;
+      csr_rd(CSR_INJ_COUNT, tmp);
+      check_cond(we === 2'b00 && tmp === 32'd0, "core_wstrb0_noop_no_inj");
+      csr_wr(CSR_INJ_CTRL, 32'd0);
+
+      // Partial write to UE word must NOT write and must raise UE
+      csr_wr(CSR_CTRL, 32'h0000_0032);
+      arm_inj(2'b01, 1'b1, 4'd9, 39'h3, 6'd0, 1'b0);
+      mem_wr(4'd9, 32'hCAFE_BABE);
+      req_wstrb = 4'b0010;
+      bus_txn(1'b0, 1'b1, 4'd9, 32'h0000_EE00, rval, we);
+      req_wstrb = 4'hF;
+      mem_rd(4'd9, rval, rerr);
+      csr_rd(CSR_ERR_CNT, tmp);
+      check_cond(we === 2'b10 && rerr === 2'b10 && irq_ue && tmp[31:16] === 16'd2,
+                 "core_wstrb_ue_no_write");
     end
 
     $display("SUMMARY: memshield_sys passed=%0d failed=%0d", pass_cnt, fail_cnt);

@@ -62,6 +62,7 @@ struct Harness {
     dut.req_is_csr = 0;
     dut.req_addr = 0;
     dut.req_wdata = 0;
+    dut.req_wstrb = 0xF;
     for (int i = 0; i < 4; i++) step();
     dut.rst_n = 1;
     step();
@@ -247,6 +248,29 @@ int main(int argc, char** argv) {
   (void)h->csr_rd(CSR_INJ_MASK_HI);
   (void)h->csr_rd(CSR_INJ_CTRL);
   (void)h->csr_rd(CSR_INJ_COUNT);
+
+  // Exercise core req_wstrb (partial RMW clean, old-CE, UE abort, zero-strobe no-op)
+  h->csr_wr(CSR_CTRL, 0x32U);
+  h->mem_wr(8, 0x11223344U);
+  h->dut.req_wstrb = 0x2;
+  h->mem_wr(8, 0x0000EE00U);
+  h->dut.req_wstrb = 0x0;
+  h->mem_wr(8, 0xFFFFFFFFU);
+  h->dut.req_wstrb = 0xF;
+  h->check(h->mem_rd(8, &err) == 0x1122EE44U && err == 0, "cov_wstrb_rmw_clean");
+  h->arm_inj(1, true, 8, 1ULL << 6);
+  h->mem_wr(8, 0x55667788U);
+  h->dut.req_wstrb = 0x8;
+  h->mem_wr(8, 0xAA000000U);
+  h->dut.req_wstrb = 0xF;
+  h->check(h->mem_rd(8, &err) == 0xAA667788U && err == 0, "cov_wstrb_rmw_ce");
+  h->arm_inj(1, true, 8, 0x3ULL);
+  h->mem_wr(8, 0xDEADBEEFU);
+  h->dut.req_wstrb = 0x1;
+  uint32_t rmw_ue_err = 0;
+  h->txn(false, true, 8, 0xFFU, nullptr, &rmw_ue_err);
+  h->dut.req_wstrb = 0xF;
+  h->check(rmw_ue_err == 2 && h->dut.irq_ue != 0, "cov_wstrb_rmw_ue_abort");
 
   // Abort mid-MBIST while polling CSR_STATUS
   h->csr_wr(CSR_INJ_CTRL, 0);

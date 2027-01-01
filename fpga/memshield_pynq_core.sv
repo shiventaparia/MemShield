@@ -120,6 +120,7 @@ module memshield_pynq_core #(
     .req_is_csr (req_is_csr),
     .req_addr   (req_addr),
     .req_wdata  (req_wdata),
+    .req_wstrb  (4'hF),
     .rsp_valid  (rsp_valid),
     .rsp_rdata  (rsp_rdata),
     .rsp_err    (rsp_err),

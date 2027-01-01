@@ -52,28 +52,38 @@ def check_decode(bus):
             rejected += 1
     bus.transfer(0x1040, 0x36, 0, response=SLVERR, requests=0)
 
-    # Simultaneous, AW first and W first. Check memory and a writable CSR.
+    # Simultaneous, AW first and W first.
+    # RAM: WSTRB=0 no-op (OKAY, 0 reqs); 1..15 issue 1 req (ECC-safe RMW, OKAY).
+    # CSR: WSTRB=0 no-op (OKAY, 0 reqs); 1..14 rejected (SLVERR, 0 reqs); 15 writes.
     cases = 0
     for order in range(3):
-        for offset in (0, CSR_SCRUB_INTERVAL):
-            bus.write(offset, 0x1234)
-            for mask in range(16):
-                bus.transfer(offset, 0x5678, mask, order,
-                             response=OKAY if mask in (0, 15) else SLVERR,
-                             requests=int(mask == 15))
-                assert bus.read(offset) == (0x5678 if mask == 15 else 0x1234)
-                cases += 1
+        bus.write(0, 0x11223344)
+        for mask in range(16):
+            exp = sum((((0x55667788 if (mask >> b) & 1 else 0x11223344) >> (8 * b)) & 0xFF) << (8 * b)
+                      for b in range(4))
+            bus.transfer(0, 0x55667788, mask, order,
+                         response=OKAY, requests=int(mask != 0))
+            assert bus.read(0) == exp
+            bus.write(0, 0x11223344)
+            cases += 1
+        bus.write(CSR_SCRUB_INTERVAL, 0x1234)
+        for mask in range(16):
+            bus.transfer(CSR_SCRUB_INTERVAL, 0x5678, mask, order,
+                         response=OKAY if mask in (0, 15) else SLVERR,
+                         requests=int(mask == 15))
+            assert bus.read(CSR_SCRUB_INTERVAL) == (0x5678 if mask == 15 else 0x1234)
+            cases += 1
         for mask in range(15):
             bus.transfer(CSR_CTRL, 0x36, mask, order,
                          response=SLVERR if mask else OKAY, requests=0)
 
-    # Neither a discarded write nor an aliased read may consume a one-shot.
+    # Neither a discarded zero-strobe write nor an aliased read may consume a one-shot.
     ms = MemShield(bus)
     for read_path in (False, True):
         ms.clear()
         ms.arm_xor_inject(0, 1, read_path=read_path)
         bus.transfer(0, 0x36, 0, requests=0)
-        bus.transfer(0, 0x36, 1, response=SLVERR, requests=0)
+        bus.transfer(CSR_SCRUB_INTERVAL, 0x36, 1, response=SLVERR, requests=0)
         bus.transfer(0x2000, response=SLVERR, requests=0)
         assert bus.read(CSR_INJ_COUNT) == 0 and bus.read(CSR_STATUS) & 0x8000
         if not read_path:

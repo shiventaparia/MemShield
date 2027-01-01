@@ -32,6 +32,7 @@ module memshield_ctrl #(
   input  wire              req_is_csr,
   input  wire [ADDR_W-1:0] req_addr,
   input  wire [31:0]       req_wdata,
+  input  wire [3:0]        req_wstrb,
 
   // Host response interface (1-cycle pulse on completion)
   output reg               rsp_valid,
@@ -59,9 +60,10 @@ module memshield_ctrl #(
   localparam [2:0] ST_IDLE         = 3'd0;
   localparam [2:0] ST_HOST_RD_WAIT = 3'd1;
   localparam [2:0] ST_DEMAND_WB    = 3'd2;
-  localparam [2:0] ST_SCRUB_WAIT   = 3'd3;
-  localparam [2:0] ST_SCRUB_WB     = 3'd4;
-  localparam [2:0] ST_MBIST        = 3'd5;
+  localparam [2:0] ST_SCRUB_WAIT    = 3'd3;
+  localparam [2:0] ST_SCRUB_WB      = 3'd4;
+  localparam [2:0] ST_MBIST         = 3'd5;
+  localparam [2:0] ST_HOST_RMW_WAIT = 3'd6;
 
   // CSR offsets (req_addr[3:0] when req_is_csr == 1'b1)
   localparam [3:0] CSR_CTRL            = 4'h0;
@@ -131,6 +133,9 @@ module memshield_ctrl #(
   reg              inj_rd_match_q;
   reg [ADDR_W-1:0] wb_addr_q;
   reg [31:0]       wb_data_q;
+  reg              wb_is_fix_q;
+  reg [31:0]       rmw_wdata_q;
+  reg [3:0]        rmw_wstrb_q;
 
   // Zero-extended helper buses for fixed-width CSR fields
   wire [15:0] req_addr_ext      = {{(16-ADDR_W){1'b0}}, req_addr};
@@ -143,8 +148,11 @@ module memshield_ctrl #(
   wire host_fire   = req_valid && req_ready;
   wire csr_fire    = host_fire && req_is_csr;
   wire csr_wr      = csr_fire && req_we;
-  wire host_mem_rd = (state_q == ST_IDLE) && req_valid && !req_is_csr && !req_we;
-  wire host_mem_wr = (state_q == ST_IDLE) && req_valid && !req_is_csr && req_we;
+  wire host_mem_rd      = (state_q == ST_IDLE) && req_valid && !req_is_csr && !req_we;
+  wire host_mem_wr      = (state_q == ST_IDLE) && req_valid && !req_is_csr && req_we;
+  wire host_mem_wr_full = host_mem_wr && (req_wstrb == 4'hF);
+  wire host_mem_wr_noop = host_mem_wr && (req_wstrb == 4'h0);
+  wire host_mem_wr_rmw  = host_mem_wr && (req_wstrb != 4'h0) && (req_wstrb != 4'hF);
 
   // Single-cycle CSR command pulses
   // Allow back-to-back mbist_start on the 1-cycle ST_MBIST exit edge (!mbist_busy)
@@ -172,16 +180,24 @@ module memshield_ctrl #(
 
   // Fault injection matching (read-path hit/mask are pre-registered at read launch)
   wire inj_wr_match = !inj_addr_match_q || (req_addr_ext == inj_addr_q);
-  wire inj_wr_fire  = host_mem_wr && inj_arm_q && (inj_mode_q == INJ_WR_ONCE) && inj_wr_match;
+  wire inj_wr_fire  = host_mem_wr_full && inj_arm_q && (inj_mode_q == INJ_WR_ONCE) && inj_wr_match;
 
   wire sa_active    = inj_arm_q && (inj_mode_q == INJ_STUCK_AT) && inj_bit_valid_q && sa_addr_hit_q;
   wire [38:0] sram_rdata_sa = sa_active ? (inj_sa_val_q ? (sram_rdata | sa_bit_mask_q)
                                                         : (sram_rdata & ~sa_bit_mask_q))
                                         : sram_rdata;
 
-  wire rd_wait_any  = (state_q == ST_HOST_RD_WAIT) || (state_q == ST_SCRUB_WAIT);
+  wire rd_wait_any  = (state_q == ST_HOST_RD_WAIT) || (state_q == ST_SCRUB_WAIT) ||
+                      (state_q == ST_HOST_RMW_WAIT);
   wire inj_rd_fire  = rd_wait_any && inj_arm_q && (inj_mode_q == INJ_RD_ONCE) && inj_rd_match_q;
   wire [38:0] dec_data_i = inj_rd_fire ? (sram_rdata_sa ^ inj_mask_q) : sram_rdata_sa;
+
+  wire [31:0] rmw_merged = {
+    rmw_wstrb_q[3] ? rmw_wdata_q[31:24] : dec_data_o[31:24],
+    rmw_wstrb_q[2] ? rmw_wdata_q[23:16] : dec_data_o[23:16],
+    rmw_wstrb_q[1] ? rmw_wdata_q[15:8]  : dec_data_o[15:8],
+    rmw_wstrb_q[0] ? rmw_wdata_q[7:0]   : dec_data_o[7:0]
+  };
 
   // Scrubber completes on clean/UE read, or after write-back on CE
   wire scrub_step_done = ((state_q == ST_SCRUB_WAIT) && (dec_err_o != 2'b01)) ||
@@ -276,12 +292,12 @@ module memshield_ctrl #(
 
     case (state_q)
       ST_IDLE: begin
-        if (host_mem_wr) begin
+        if (host_mem_wr_full) begin
           sram_req   = 1'b1;
           sram_we    = 1'b1;
           sram_addr  = req_addr;
           sram_wdata = inj_wr_fire ? (enc_data_o ^ inj_mask_q) : enc_data_o;
-        end else if (host_mem_rd) begin
+        end else if (host_mem_rd || host_mem_wr_rmw) begin
           sram_req   = 1'b1;
           sram_we    = 1'b0;
           sram_addr  = req_addr;
@@ -380,6 +396,9 @@ module memshield_ctrl #(
       inj_rd_match_q        <= 1'b0;
       wb_addr_q             <= {ADDR_W{1'b0}};
       wb_data_q             <= 32'd0;
+      wb_is_fix_q           <= 1'b0;
+      rmw_wdata_q           <= 32'd0;
+      rmw_wstrb_q           <= 4'd0;
       rsp_valid             <= 1'b0;
       rsp_rdata             <= 32'd0;
       rsp_err               <= 2'b00;
@@ -449,7 +468,11 @@ module memshield_ctrl #(
         ST_IDLE: begin
           if (cmd_mbist_start) begin
             state_q <= ST_MBIST;
-          end else if (host_mem_wr) begin
+          end else if (host_mem_wr_noop) begin
+            rsp_valid <= 1'b1;
+            rsp_rdata <= 32'd0;
+            rsp_err   <= 2'b00;
+          end else if (host_mem_wr_full) begin
             raw_ecc_last_q <= enc_data_o[38:32];
             rsp_valid      <= 1'b1;
             rsp_rdata      <= 32'd0;
@@ -460,6 +483,13 @@ module memshield_ctrl #(
                 inj_cnt_q <= inj_cnt_q + 16'd1;
               end
             end
+          end else if (host_mem_wr_rmw) begin
+            sram_addr_q    <= req_addr;
+            sa_addr_hit_q  <= (req_addr_ext == inj_addr_q);
+            inj_rd_match_q <= !inj_addr_match_q || (req_addr_ext == inj_addr_q);
+            rmw_wdata_q    <= req_wdata;
+            rmw_wstrb_q    <= req_wstrb;
+            state_q        <= ST_HOST_RMW_WAIT;
           end else if (host_mem_rd) begin
             sram_addr_q    <= req_addr;
             sa_addr_hit_q  <= (req_addr_ext == inj_addr_q);
@@ -470,6 +500,53 @@ module memshield_ctrl #(
             sa_addr_hit_q  <= (scrub_addr_ext == inj_addr_q);
             inj_rd_match_q <= !inj_addr_match_q || (scrub_addr_ext == inj_addr_q);
             state_q        <= ST_SCRUB_WAIT;
+          end
+        end
+
+        ST_HOST_RMW_WAIT: begin
+          if (inj_rd_fire) begin
+            inj_arm_q <= 1'b0;
+            if (inj_cnt_q != 16'hFFFF) begin
+              inj_cnt_q <= inj_cnt_q + 16'd1;
+            end
+          end else if (sa_active) begin
+            if (inj_cnt_q != 16'hFFFF) begin
+              inj_cnt_q <= inj_cnt_q + 16'd1;
+            end
+          end
+
+          rsp_valid <= 1'b1;
+          rsp_rdata <= 32'd0;
+          rsp_err   <= dec_err_o;
+
+          if (dec_err_o == 2'b10) begin
+            ue_alert_q            <= 1'b1;
+            last_err_type_q       <= 2'b10;
+            last_syndrome_q       <= dec_syndrome_o;
+            last_err_addr_q       <= sram_addr_q;
+            last_err_from_scrub_q <= 1'b0;
+            if (ue_cnt_q != 16'hFFFF) begin
+              ue_cnt_q <= ue_cnt_q + 16'd1;
+            end
+            // Never write back on uncorrectable double-bit error
+            state_q <= ST_IDLE;
+          end else begin
+            if (dec_err_o == 2'b01) begin
+              ce_alert_q            <= 1'b1;
+              last_err_type_q       <= 2'b01;
+              last_syndrome_q       <= dec_syndrome_o;
+              last_err_addr_q       <= sram_addr_q;
+              last_err_from_scrub_q <= 1'b0;
+              if (ce_cnt_q != 16'hFFFF) begin
+                ce_cnt_q <= ce_cnt_q + 16'd1;
+              end
+              wb_is_fix_q <= 1'b1;
+            end else begin
+              wb_is_fix_q <= 1'b0;
+            end
+            wb_data_q <= rmw_merged;
+            wb_addr_q <= sram_addr_q;
+            state_q   <= ST_DEMAND_WB;
           end
         end
 
@@ -499,9 +576,10 @@ module memshield_ctrl #(
               ce_cnt_q <= ce_cnt_q + 16'd1;
             end
             if (demand_scrub_en_q) begin
-              wb_data_q <= dec_data_o;
-              wb_addr_q <= sram_addr_q;
-              state_q   <= ST_DEMAND_WB;
+              wb_data_q   <= dec_data_o;
+              wb_addr_q   <= sram_addr_q;
+              wb_is_fix_q <= 1'b1;
+              state_q     <= ST_DEMAND_WB;
             end else begin
               state_q <= ST_IDLE;
             end
@@ -522,10 +600,11 @@ module memshield_ctrl #(
         end
 
         ST_DEMAND_WB: begin
-          if (scrub_fix_cnt_q != 16'hFFFF) begin
+          if (wb_is_fix_q && scrub_fix_cnt_q != 16'hFFFF) begin
             scrub_fix_cnt_q <= scrub_fix_cnt_q + 16'd1;
           end
-          state_q <= ST_IDLE;
+          wb_is_fix_q <= 1'b0;
+          state_q     <= ST_IDLE;
         end
 
         ST_SCRUB_WAIT: begin
@@ -603,8 +682,8 @@ module memshield_ctrl #(
     if (!rst_n) begin
       // Keep reset-time checks clean
     end else if (f_past_valid && $past(rst_n)) begin
-      // 1. State encoding is always legal (never unreachable 6 or 7)
-      assert(state_q <= ST_MBIST);
+      // 1. State encoding is always legal (never unreachable 7)
+      assert(state_q <= ST_HOST_RMW_WAIT);
 
       // 2. Single-port ownership: scrub never grants while host or MBIST is active
       assert(!(scrub_rd_grant && host_mem_rd));
@@ -616,6 +695,9 @@ module memshield_ctrl #(
         assert(state_q == ST_IDLE);
       end
       if (($past(state_q) == ST_SCRUB_WAIT) && ($past(dec_err_o) == 2'b10)) begin
+        assert(state_q == ST_IDLE);
+      end
+      if (($past(state_q) == ST_HOST_RMW_WAIT) && ($past(dec_err_o) == 2'b10)) begin
         assert(state_q == ST_IDLE);
       end
 
@@ -645,7 +727,7 @@ module memshield_ctrl #(
       end
 
       // 8. Pre-registered read-path fault-match signals stay equivalent to live compare
-      if (state_q == ST_HOST_RD_WAIT || state_q == ST_SCRUB_WAIT) begin
+      if (state_q == ST_HOST_RD_WAIT || state_q == ST_SCRUB_WAIT || state_q == ST_HOST_RMW_WAIT) begin
         assert(sa_addr_hit_q == ({{(16-ADDR_W){1'b0}}, sram_addr_q} == inj_addr_q));
         assert(inj_rd_match_q == (!inj_addr_match_q || ({{(16-ADDR_W){1'b0}}, sram_addr_q} == inj_addr_q)));
         assert(inj_bit_valid_q == (inj_bit_q < 6'd39));

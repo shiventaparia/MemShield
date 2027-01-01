@@ -13,8 +13,10 @@
 //   - Mapped, aligned reads return OKAY (2'b00) so PYNQ Python MMIO.read() does not trigger
 //     a Linux bus abort on uncorrectable double-bit errors; UE status is reported
 //     via irq_ue, STATUS.ue_alert, ERR_CNT, and LAST_ERR.
-//   - Only full ECC words are writable. A mapped zero-strobe write is a no-op.
-//     Partial strobes, misalignment and unmapped offsets return SLVERR.
+//   - Mapped RAM writes support all WSTRB values via core ECC-safe RMW:
+//     WSTRB=4'hF writes in 1 cycle; WSTRB=4'h0 is a no-op; partial RAM strobes
+//     do read-modify-write and return SLVERR (no write) if the old word has UE.
+//     Partial CSR writes, misalignment and unmapped offsets return SLVERR.
 
 module memshield_axil #(
   parameter integer ADDR_W      = 10,
@@ -83,11 +85,10 @@ module memshield_axil #(
   reg              req_is_csr;
   reg [ADDR_W-1:0] req_addr;
   reg [31:0]       req_wdata;
+  reg [3:0]        req_wstrb;
   wire             rsp_valid;
   wire [31:0]      rsp_rdata;
-  /* verilator lint_off UNUSEDSIGNAL */
   wire [1:0]       rsp_err;
-  /* verilator lint_on UNUSEDSIGNAL */
 
   wire              sram_req;
   wire              sram_we;
@@ -106,6 +107,7 @@ module memshield_axil #(
     .req_is_csr (req_is_csr),
     .req_addr   (req_addr),
     .req_wdata  (req_wdata),
+    .req_wstrb  (req_wstrb),
     .rsp_valid  (rsp_valid),
     .rsp_rdata  (rsp_rdata),
     .rsp_err    (rsp_err),
@@ -173,8 +175,9 @@ module memshield_axil #(
 
   // Both channels have handshaken by the time we enter WR_ISSUE.
   wire wr_mapped = mapped_word(awaddr_q);
+  wire wr_is_csr = awaddr_q[CSR_BIT];
   wire rd_mapped = mapped_word(araddr_q);
-  wire wr_issue  = wr_mapped && (wstrb_q == 4'hF);
+  wire wr_issue  = wr_mapped && (wstrb_q != 4'h0) && (!wr_is_csr || (wstrb_q == 4'hF));
   wire wr_noop   = wr_mapped && (wstrb_q == 4'h0);
 
   // Combinational drive onto MemShield req bus during issue states
@@ -184,14 +187,16 @@ module memshield_axil #(
     req_is_csr = 1'b0;
     req_addr   = {ADDR_W{1'b0}};
     req_wdata  = 32'd0;
+    req_wstrb  = 4'hF;
 
     if (axi_state_q == AXI_WR_ISSUE) begin
       req_valid  = wr_issue;
       req_we     = 1'b1;
-      req_is_csr = awaddr_q[CSR_BIT];
-      req_addr   = awaddr_q[CSR_BIT] ? {{(ADDR_W-4){1'b0}}, awaddr_q[5:2]}
-                                    : awaddr_q[ADDR_W+1:2];
+      req_is_csr = wr_is_csr;
+      req_addr   = wr_is_csr ? {{(ADDR_W-4){1'b0}}, awaddr_q[5:2]}
+                             : awaddr_q[ADDR_W+1:2];
       req_wdata  = wdata_q;
+      req_wstrb  = wstrb_q;
     end else if (axi_state_q == AXI_RD_WAIT && ar_pending_q) begin
       req_valid  = rd_mapped;
       req_we     = 1'b0;
@@ -265,7 +270,7 @@ module memshield_axil #(
         AXI_WR_WAIT: begin
           if (rsp_valid) begin
             s_axi_bvalid <= 1'b1;
-            s_axi_bresp  <= 2'b00;
+            s_axi_bresp  <= (rsp_err == 2'b10) ? 2'b10 : 2'b00;
             axi_state_q  <= AXI_IDLE;
           end
         end

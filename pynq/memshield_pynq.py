@@ -63,9 +63,20 @@ class MemShield:
         if not 0 <= word_idx < self.depth:
             raise ValueError(f"word_idx {word_idx} out of range [0, {self.depth})")
 
-    def write_word(self, word_idx: int, value: int) -> None:
+    def write_word(self, word_idx: int, value: int, wstrb: int = 0xF) -> None:
         self._check_word(word_idx)
-        self.mmio.write(word_idx * 4, value & 0xFFFFFFFF)
+        if not 0 <= wstrb <= 0xF:
+            raise ValueError(f"wstrb must be in [0, 15], got {wstrb}")
+        if wstrb == 0:
+            return
+        if wstrb == 0xF:
+            self.mmio.write(word_idx * 4, value & 0xFFFFFFFF)
+        elif hasattr(self.mmio, "write_strobe"):
+            self.mmio.write_strobe(word_idx * 4, value & 0xFFFFFFFF, wstrb)
+        else:
+            raise NotImplementedError(
+                "Partial wstrb requires a strobe-capable MMIO adapter (PYNQ MMIO.write is 32-bit only)."
+            )
 
     def read_word(self, word_idx: int) -> int:
         self._check_word(word_idx)

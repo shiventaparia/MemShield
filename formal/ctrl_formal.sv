@@ -11,6 +11,7 @@ module ctrl_formal (
   input wire        req_is_csr,
   input wire [3:0]  req_addr,
   input wire [31:0] req_wdata,
+  input wire [3:0]  req_wstrb,
   input wire [38:0] sram_rdata
 );
 
@@ -33,6 +34,7 @@ module ctrl_formal (
     .req_is_csr (req_is_csr),
     .req_addr   (req_addr),
     .req_wdata  (req_wdata),
+    .req_wstrb  (req_wstrb),
     .rsp_valid  (rsp_valid),
     .rsp_rdata  (rsp_rdata),
     .rsp_err    (rsp_err),

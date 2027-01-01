@@ -18,8 +18,8 @@ MUTANTS = [
     (
         "ue_allows_writeback",
         "rtl/memshield_ctrl.sv",
-        "            // Never write back on uncorrectable double-bit error\n            state_q <= ST_IDLE;",
-        "            wb_data_q <= dec_data_o;\n            wb_addr_q <= sram_addr_q;\n            state_q   <= ST_DEMAND_WB;",
+        "            if (ue_cnt_q != 16'hFFFF) begin\n              ue_cnt_q <= ue_cnt_q + 16'd1;\n            end\n            // Never write back on uncorrectable double-bit error\n            state_q <= ST_IDLE;\n          end else begin\n            state_q <= ST_IDLE;\n          end",
+        "            if (ue_cnt_q != 16'hFFFF) begin\n              ue_cnt_q <= ue_cnt_q + 16'd1;\n            end\n            wb_data_q <= dec_data_o;\n            wb_addr_q <= sram_addr_q;\n            state_q   <= ST_DEMAND_WB;\n          end else begin\n            state_q <= ST_IDLE;\n          end",
         "sys",
     ),
     (
@@ -32,8 +32,8 @@ MUTANTS = [
     (
         "skip_demand_scrub_wb",
         "rtl/memshield_ctrl.sv",
-        "            if (demand_scrub_en_q) begin\n              wb_data_q <= dec_data_o;\n              wb_addr_q <= sram_addr_q;\n              state_q   <= ST_DEMAND_WB;\n            end",
-        "            if (1'b0) begin\n              wb_data_q <= dec_data_o;\n              wb_addr_q <= sram_addr_q;\n              state_q   <= ST_DEMAND_WB;\n            end",
+        "            if (demand_scrub_en_q) begin\n              wb_data_q   <= dec_data_o;\n              wb_addr_q   <= sram_addr_q;\n              wb_is_fix_q <= 1'b1;\n              state_q     <= ST_DEMAND_WB;\n            end",
+        "            if (1'b0) begin\n              wb_data_q   <= dec_data_o;\n              wb_addr_q   <= sram_addr_q;\n              wb_is_fix_q <= 1'b1;\n              state_q     <= ST_DEMAND_WB;\n            end",
         "sys",
     ),
     (
@@ -67,8 +67,8 @@ MUTANTS = [
     (
         "break_rd_inj_disarm",
         "rtl/memshield_ctrl.sv",
-        "          if (inj_rd_fire) begin\n            inj_arm_q <= 1'b0;",
-        "          if (inj_rd_fire) begin\n            inj_arm_q <= 1'b1;",
+        "        ST_HOST_RD_WAIT: begin\n          rsp_valid <= 1'b1;\n          rsp_rdata <= dec_data_o;\n          rsp_err   <= dec_err_o;\n\n          if (inj_rd_fire) begin\n            inj_arm_q <= 1'b0;",
+        "        ST_HOST_RD_WAIT: begin\n          rsp_valid <= 1'b1;\n          rsp_rdata <= dec_data_o;\n          rsp_err   <= dec_err_o;\n\n          if (inj_rd_fire) begin\n            inj_arm_q <= 1'b1;",
         "sys",
     ),
     (

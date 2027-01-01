@@ -42,6 +42,7 @@ inputs = [
     { port = "req_is_csr", min_ns = 1.0, max_ns = 4.0 },
     { port = "req_addr", width = 4, min_ns = 1.0, max_ns = 4.0 },
     { port = "req_wdata", width = 32, min_ns = 1.0, max_ns = 4.0 },
+    { port = "req_wstrb", width = 4, min_ns = 1.0, max_ns = 4.0 },
 ]
 outputs = [
     { port = "req_ready", min_ns = 1.0, max_ns = 4.0, load_pf = 0.006 },

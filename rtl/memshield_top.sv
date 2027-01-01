@@ -17,6 +17,7 @@ module memshield_top #(
   input  wire              req_is_csr,
   input  wire [ADDR_W-1:0] req_addr,
   input  wire [31:0]       req_wdata,
+  input  wire [3:0]        req_wstrb,
 
   output wire              rsp_valid,
   output wire [31:0]       rsp_rdata,
@@ -46,6 +47,7 @@ module memshield_top #(
     .req_is_csr (req_is_csr),
     .req_addr   (req_addr),
     .req_wdata  (req_wdata),
+    .req_wstrb  (req_wstrb),
     .rsp_valid  (rsp_valid),
     .rsp_rdata  (rsp_rdata),
     .rsp_err    (rsp_err),
