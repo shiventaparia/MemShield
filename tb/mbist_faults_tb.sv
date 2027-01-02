@@ -20,7 +20,8 @@ module mbist_faults_tb;
   reg              start = 1'b0;
   reg              abort = 1'b0;
   reg              clr_status = 1'b0;
-  reg  [1:0]       bg_sel = 2'b00;
+  reg  [2:0]       bg_sel = 3'd0;
+  reg              all_bg_en = 1'b0;
 
   wire             sram_req, sram_we;
   wire [ADDR_W-1:0] sram_addr;
@@ -31,6 +32,12 @@ module mbist_faults_tb;
   wire [ADDR_W-1:0] fail_addr;
   wire [DATA_W-1:0] fail_mask;
   wire [11:0]      fail_cnt;
+  wire             fail_pulse;
+  wire [ADDR_W-1:0] fail_pulse_addr;
+  wire [2:0]       bg_cur, bg_last_done, first_fail_bg;
+  wire             bg_all_done;
+  wire [6:0]       bg_fail_mask;
+  wire [31:0]      march_cyc, init_cyc;
 
   reg  [3:0]       fault_mode = 4'd0;
   reg  [ADDR_W-1:0] fault_addr = 4'd0;
@@ -43,27 +50,41 @@ module mbist_faults_tb;
 
   memshield_mbist #(
     .ADDR_W (ADDR_W),
-    .DATA_W (DATA_W)
+    .DATA_W (DATA_W),
+    .NUM_BG (7)
   ) u_dut (
-    .clk        (clk),
-    .rst_n      (rst_n),
-    .start      (start),
-    .abort      (abort),
-    .clr_status (clr_status),
-    .bg_sel     (bg_sel),
-    .sram_req   (sram_req),
-    .sram_we    (sram_we),
-    .sram_addr  (sram_addr),
-    .sram_wdata (sram_wdata),
-    .sram_rdata (sram_rdata),
-    .busy       (busy),
-    .done       (done),
-    .fail       (fail),
-    .elem       (elem),
-    .fail_addr  (fail_addr),
-    .fail_elem  (fail_elem),
-    .fail_mask  (fail_mask),
-    .fail_cnt   (fail_cnt)
+    .clk             (clk),
+    .rst_n           (rst_n),
+    .start           (start),
+    .abort           (abort),
+    .clr_status      (clr_status),
+    .bg_sel          (bg_sel),
+    .all_bg_en       (all_bg_en),
+    .range_en        (1'b0),
+    .range_base      ({ADDR_W{1'b0}}),
+    .range_last      ({ADDR_W{1'b1}}),
+    .sram_req        (sram_req),
+    .sram_we         (sram_we),
+    .sram_addr       (sram_addr),
+    .sram_wdata      (sram_wdata),
+    .sram_rdata      (sram_rdata),
+    .busy            (busy),
+    .done            (done),
+    .fail            (fail),
+    .elem            (elem),
+    .fail_addr       (fail_addr),
+    .fail_elem       (fail_elem),
+    .fail_mask       (fail_mask),
+    .fail_cnt        (fail_cnt),
+    .fail_pulse      (fail_pulse),
+    .fail_pulse_addr (fail_pulse_addr),
+    .bg_cur          (bg_cur),
+    .bg_last_done    (bg_last_done),
+    .bg_all_done     (bg_all_done),
+    .bg_fail_mask    (bg_fail_mask),
+    .first_fail_bg   (first_fail_bg),
+    .march_cyc       (march_cyc),
+    .init_cyc        (init_cyc)
   );
 
   sram_fault_model #(
@@ -107,7 +128,8 @@ module mbist_faults_tb;
       agg_addr    = aaddr;
       agg_bit     = abit;
       agg_on_fall = afall;
-      bg_sel      = bg;
+      bg_sel      = {1'b0, bg};
+      all_bg_en   = 1'b0;
 
       rst_n = 1'b0;
       start = 1'b0;
@@ -132,9 +154,12 @@ module mbist_faults_tb;
         $display("FAIL: %0s expected_fail=%b got fail=%b addr=%0d elem=%0d mask=%010h",
                  name, expect_fail, fail, fail_addr, fail_elem, fail_mask);
         cases_fail = cases_fail + 1;
+      end else if (march_cyc !== 32'd240 || init_cyc !== 32'd16) begin
+        $display("FAIL: %0s bad cycle split march=%0d init=%0d", name, march_cyc, init_cyc);
+        cases_fail = cases_fail + 1;
       end else begin
-        $display("PASS: %0s fail=%b cyc=%0d faddr=%0d felem=%0d fmask=%010h fcnt=%0d",
-                 name, fail, cyc, fail_addr, fail_elem, fail_mask, fail_cnt);
+        $display("PASS: %0s fail=%b cyc=%0d march=%0d init=%0d faddr=%0d felem=%0d fmask=%010h fcnt=%0d",
+                 name, fail, cyc, march_cyc, init_cyc, fail_addr, fail_elem, fail_mask, fail_cnt);
         cases_pass = cases_pass + 1;
       end
     end
@@ -163,6 +188,21 @@ module mbist_faults_tb;
     run_case("af_alias_15_to_0",        4'd8, 4'd15, 6'd0,  4'd0,  6'd0, 1'b0, 2'b00, 1'b1);
     run_case("fault_free_bg1_alt",      4'd0, 4'd0,  6'd0,  4'd0,  6'd0, 1'b0, 2'b01, 1'b0);
     run_case("cfid1_adj_bg1_hit",       4'd7, 4'd6,  6'd1,  4'd6,  6'd0, 1'b0, 2'b01, 1'b1);
+
+    // bg=6 separates data bits (0..31) from ECC check bits (32..38)
+    fault_mode = 4'd7; fault_addr = 4'd6; fault_bit = 6'd35;
+    agg_addr = 4'd6; agg_bit = 6'd0; agg_on_fall = 1'b0;
+    bg_sel = 3'd6; all_bg_en = 1'b0;
+    rst_n = 1'b0; start = 1'b0; @(posedge clk); @(posedge clk); rst_n = 1'b1; @(posedge clk);
+    start = 1'b1; @(posedge clk); start = 1'b0;
+    cyc = 0; while (!done && cyc < 500) begin @(posedge clk); cyc = cyc + 1; end
+    if (done && fail && march_cyc === 32'd240 && init_cyc === 32'd16) begin
+      $display("PASS: cfid1_data_ecc_bg6_hit fail=%b cyc=%0d march=%0d init=%0d", fail, cyc, march_cyc, init_cyc);
+      cases_pass = cases_pass + 1;
+    end else begin
+      $display("FAIL: cfid1_data_ecc_bg6_hit done=%b fail=%b", done, fail);
+      cases_fail = cases_fail + 1;
+    end
 
     $display("SUMMARY: mbist_faults passed=%0d failed=%0d", cases_pass, cases_fail);
     if (cases_fail != 0) $fatal(1, "MBIST fault detection suite failed");

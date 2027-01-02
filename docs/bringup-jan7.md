@@ -4,9 +4,11 @@ This checklist walks through both hardware tests on a physical **TUL PYNQ-Z2 (`x
 
 ---
 
-## Pre-Flight Artifacts (Already Built via Vivado 2022.2)
+## Pre-Flight Artifacts (Vivado 2022.2)
 
-Rebuild locally if you do not already have `build/`:
+The archived AXI overlay predates the address and write-strobe checks. Rebuild the overlay and use its matching `.bit` and `.hwh` files. The standalone PL demo is unchanged. Both MBIST and the notebook validation overwrite the entire memory. Save any data first.
+
+Run `make overlay` on a development machine for the [simulation preflight](pynq-z2.md#overlay-regression). Keep the invalid-offset tests off the board.
 
 ```powershell
 C:\Vivado\2022.2\bin\vivado.bat -mode batch -nojournal -nolog -source scripts\build_pynq_pl.tcl
@@ -47,10 +49,10 @@ Expected files:
    - `pynq/memshield_pynq.py`
    - `pynq/MemShield_Demo.ipynb`
 3. Run all cells in `MemShield_Demo.ipynb`. Confirm:
-   - `bram_rw_clean`: `"PASS"`
+   - `bram_rw_clean` reports `"PASS"` and `bram_words_verified` equals `1024`
    - `ecc_39_741`: `single_ok == 39`, `single_ce_cnt == 39`, `single_scrub_fix_cnt == 39`, `double_ue_cnt == 741`, `double_ce_cnt == 0`
    - `ue_non_writeback`: `"PASS"` (no Linux Data Abort / kernel bus fault!)
-   - `background_scrub_ecc_bit36`: `"PASS"`
+   - `background_scrub_ecc_bit36` reports `"PASS"` with one repair at word 12 and zero UEs in `scrub_status`
    - `mbist_4bg_clean`: `bg0..bg3` all `pass == 1`
    - `mbist_stuck_at`: `data_sa0_w0_b19`, `ecc_sa1_w512_b35`, `ecc_sa1_w1023_b38` all caught with exact address and bitmask
    - `perf_mmio`: recorded `write_1000_ms` and `read_1000_ms`

@@ -1,0 +1,15 @@
+read -formal -sv formal/secded_contract.sv
+read -formal -sv rtl/memshield_mbist.sv
+read -formal -sv rtl/memshield_bisr.sv
+read -formal -sv rtl/memshield_scrubber.sv
+read -formal -sv rtl/memshield_ctrl.sv
+read -formal -sv formal/ctrl_data_formal.sv
+prep -top ctrl_data_formal
+opt -full
+opt_clean -purge
+dffunmap
+async2sync
+select -assert-any t:$assert
+select -assert-any t:$assume
+select -assert-any t:$cover
+write_smt2 -wires build/ctrl_data_formal.smt2

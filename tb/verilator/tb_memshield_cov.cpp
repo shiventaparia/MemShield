@@ -60,8 +60,10 @@ struct Harness {
     dut.req_valid = 0;
     dut.req_we = 0;
     dut.req_is_csr = 0;
+    dut.req_csr_bank = 0;
     dut.req_addr = 0;
     dut.req_wdata = 0;
+    dut.req_wstrb = 0xF;
     for (int i = 0; i < 4; i++) step();
     dut.rst_n = 1;
     step();
@@ -248,15 +250,75 @@ int main(int argc, char** argv) {
   (void)h->csr_rd(CSR_INJ_CTRL);
   (void)h->csr_rd(CSR_INJ_COUNT);
 
+  // Exercise core req_wstrb (partial RMW clean, old-CE, UE abort, zero-strobe no-op)
+  h->csr_wr(CSR_CTRL, 0x32U);
+  h->mem_wr(8, 0x11223344U);
+  h->dut.req_wstrb = 0x2;
+  h->mem_wr(8, 0x0000EE00U);
+  h->dut.req_wstrb = 0x0;
+  h->mem_wr(8, 0xFFFFFFFFU);
+  h->dut.req_wstrb = 0xF;
+  h->check(h->mem_rd(8, &err) == 0x1122EE44U && err == 0, "cov_wstrb_rmw_clean");
+  h->arm_inj(1, true, 8, 1ULL << 6);
+  h->mem_wr(8, 0x55667788U);
+  h->dut.req_wstrb = 0x8;
+  h->mem_wr(8, 0xAA000000U);
+  h->dut.req_wstrb = 0xF;
+  h->check(h->mem_rd(8, &err) == 0xAA667788U && err == 0, "cov_wstrb_rmw_ce");
+  h->arm_inj(1, true, 8, 0x3ULL);
+  h->mem_wr(8, 0xDEADBEEFU);
+  h->dut.req_wstrb = 0x1;
+  uint32_t rmw_ue_err = 0;
+  h->txn(false, true, 8, 0xFFU, nullptr, &rmw_ue_err);
+  h->dut.req_wstrb = 0xF;
+  h->check(rmw_ue_err == 2 && h->dut.irq_ue != 0, "cov_wstrb_rmw_ue_abort");
+
   // Abort mid-MBIST while polling CSR_STATUS
   h->csr_wr(CSR_INJ_CTRL, 0);
   h->csr_wr(CSR_CTRL, 0x36U);
   for (int i = 0; i < 10; i++) h->step();
   h->check(h->dut.mbist_busy != 0, "cov_mbist_busy_midrun");
   h->check(((h->csr_rd(CSR_STATUS) >> 12) & 7U) <= 5U, "cov_status_mbist_elem");
-  h->csr_wr(CSR_CTRL, 0x42U); // mbist_abort
-  h->step(); h->step();
+  h->csr_wr(CSR_CTRL, 0x42U); // mbist_abort (runs zero-init sweep before releasing busy)
+  for (int i = 0; i < 40 && h->dut.mbist_busy != 0; i++) h->step();
   h->check(h->dut.mbist_busy == 0, "cov_mbist_aborted");
+
+  // Exercise bank-1 CSRs, 7-BG sweep, overlapping start rejection, and BISR spare test
+  auto csr1_wr = [&](uint32_t a, uint32_t v) {
+    h->dut.req_csr_bank = 1; h->csr_wr(a, v); h->dut.req_csr_bank = 0;
+  };
+  auto csr1_rd = [&](uint32_t a) {
+    h->dut.req_csr_bank = 1; uint32_t r = h->csr_rd(a); h->dut.req_csr_bank = 0; return r;
+  };
+  h->check(csr1_rd(0xF) == 0x4D530200U, "cov_version_ext");
+  h->check(csr1_rd(0x3) == 0x02050002U, "cov_bisr_caps");
+  csr1_wr(0x0, 0x42U); // spare test
+  for (int i = 0; i < 10 && h->dut.mbist_busy == 0; i++) h->step();
+  for (int i = 0; i < 200 && h->dut.mbist_busy != 0; i++) h->step();
+  h->step(); h->step();
+  h->check((csr1_rd(0x1) & 0x6U) == 0x6U, "cov_bisr_spares_tested");
+  csr1_wr(0x4, 0x8U); // all_bg_en=1
+  h->csr_wr(CSR_CTRL, 0x80000034U);
+  for (int i = 0; i < 5; i++) h->step();
+  uint32_t rej_err = 0;
+  h->txn(true, true, CSR_CTRL, 0x36U, nullptr, &rej_err);
+  h->check(rej_err == 2U, "cov_mbist_overlap_rej");
+  for (int i = 0; i < 2200 && h->dut.mbist_busy != 0; i++) h->step();
+  h->check(csr1_rd(0x6) == 1680U && csr1_rd(0x7) == 16U, "cov_7bg_cycles");
+  csr1_wr(0x4, 0x0U);
+  (void)csr1_rd(0x2); (void)csr1_rd(0x5); (void)csr1_rd(0x8);
+  (void)csr1_rd(0x9); (void)csr1_rd(0xA); (void)csr1_rd(0xB); (void)csr1_rd(0xD);
+  csr1_wr(0x8, 0x04020001U); // adaptive + thresh
+  csr1_wr(0xB, 0x00000008U);
+  h->csr_wr(CSR_CTRL, 0x33U);
+  h->csr_wr(CSR_SCRUB_INTERVAL, 0x4U);
+  h->dut.req_valid = 1; h->dut.req_is_csr = 0; h->dut.req_we = 0; h->dut.req_addr = 0;
+  for (int i = 0; i < 120; i++) h->step();
+  h->dut.req_valid = 0;
+  for (int i = 0; i < 10; i++) h->step();
+  h->check(csr1_rd(0xD) >= 64U, "cov_scrub_defer_max");
+  csr1_wr(0x8, 0x0U);
+  h->csr_wr(CSR_CTRL, 0x32U);
 
   // 8. Real 16-bit saturating counter proof (65,538 CE events -> stays 0xFFFF!)
   h->csr_wr(CSR_CTRL, 0x30U); // demand_scrub_en=0 so 1 word triggers repeated CE

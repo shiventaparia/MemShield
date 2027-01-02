@@ -10,6 +10,7 @@ sources = [
     "rtl/prim_secded_39_32_enc.sv",
     "rtl/prim_secded_39_32_dec.sv",
     "rtl/memshield_mbist.sv",
+    "rtl/memshield_bisr.sv",
     "rtl/memshield_scrubber.sv",
     "rtl/memshield_sram_ff.sv",
     "rtl/memshield_ctrl.sv",
@@ -40,8 +41,10 @@ inputs = [
     { port = "req_valid", min_ns = 1.0, max_ns = 4.0 },
     { port = "req_we", min_ns = 1.0, max_ns = 4.0 },
     { port = "req_is_csr", min_ns = 1.0, max_ns = 4.0 },
+    { port = "req_csr_bank", min_ns = 1.0, max_ns = 4.0 },
     { port = "req_addr", width = 4, min_ns = 1.0, max_ns = 4.0 },
     { port = "req_wdata", width = 32, min_ns = 1.0, max_ns = 4.0 },
+    { port = "req_wstrb", width = 4, min_ns = 1.0, max_ns = 4.0 },
 ]
 outputs = [
     { port = "req_ready", min_ns = 1.0, max_ns = 4.0, load_pf = 0.006 },
@@ -76,3 +79,10 @@ CTS_SINK_CLUSTERING_SIZE = 8
 CTS_SINK_CLUSTERING_MAX_DIAMETER = 80
 CTS_MAX_CAP = 0.06
 CTS_CLK_MAX_WIRE_LENGTH = 400
+# Margin for post-GPL / post-GRT data-net repair to clear fanout612/X (9>8)
+# and _09532_/Y slow slew (2.72>2.51 ns) observed on run 53275785172 without
+# altering Liberty limits or checkers.
+PL_RESIZER_MAX_SLEW_MARGIN = 35
+GRT_DESIGN_REPAIR_MAX_SLEW_PCT = 30
+GRT_DESIGN_REPAIR_MAX_CAP_PCT = 25
+GRT_DESIGN_REPAIR_MAX_WIRE_LENGTH = 200

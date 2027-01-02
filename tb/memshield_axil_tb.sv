@@ -82,13 +82,13 @@ module memshield_axil_tb;
     end
   endtask
 
-  // mode: 0=simultaneous, 1=AW-then-W, 2=W-then-AW
-  task axi_wr(input [15:0] addr, input [31:0] data, input [1:0] mode);
+  task axi_wr_strb(input [15:0] addr, input [31:0] data, input [3:0] strb, input [1:0] mode, output [1:0] resp);
     integer wc;
     reg aw_done, w_done;
     begin
       aw_done = 1'b0; w_done = 1'b0;
       @(negedge clk);
+      wstrb = strb;
       if (mode == 2'd0 || mode == 2'd1) begin awaddr = addr; awvalid = 1'b1; end
       if (mode == 2'd0 || mode == 2'd2) begin wdata  = data; wvalid  = 1'b1; end
       if (mode == 2'd1) begin
@@ -112,7 +112,18 @@ module memshield_axil_tb;
       end
       wc = 0;
       while (!bvalid && wc < 50) begin @(posedge clk); wc = wc + 1; end
-      if (!bvalid || bresp !== 2'b00) $fatal(1, "AXI write response error addr=%04h bresp=%b", addr, bresp);
+      if (!bvalid) $fatal(1, "AXI write response timeout addr=%04h", addr);
+      resp = bresp;
+      wstrb = 4'hF;
+    end
+  endtask
+
+  // mode: 0=simultaneous, 1=AW-then-W, 2=W-then-AW
+  task axi_wr(input [15:0] addr, input [31:0] data, input [1:0] mode);
+    reg [1:0] wr_resp;
+    begin
+      axi_wr_strb(addr, data, 4'hF, mode, wr_resp);
+      if (wr_resp !== 2'b00) $fatal(1, "AXI write response error addr=%04h bresp=%b", addr, wr_resp);
     end
   endtask
 
@@ -192,6 +203,119 @@ module memshield_axil_tb;
     repeat (2) @(posedge clk);
     axi_rd(CSR_BASE + 16'h18, tmp, rr);
     check(mbist_fail && tmp[15:0] === 16'd512, "axi_mbist_1024w_catches_ecc_saf");
+
+    // 7. Phase 1.3: All 16 WSTRB values (clean + single-bit fault in old word)
+    begin : b_wstrb_matrix
+      integer st_i, ok_clean, ok_ce;
+      reg [31:0] base_w, new_w, exp_w;
+      reg [1:0]  b_resp;
+      ok_clean = 0; ok_ce = 0;
+      base_w = 32'h1122_3344;
+      new_w  = 32'hAABB_CCDD;
+      axi_wr(CSR_BASE + 16'h2C, 32'd0, 2'd0); // disarm
+      for (st_i = 0; st_i < 16; st_i = st_i + 1) begin
+        exp_w = {st_i[3] ? new_w[31:24] : base_w[31:24],
+                 st_i[2] ? new_w[23:16] : base_w[23:16],
+                 st_i[1] ? new_w[15:8]  : base_w[15:8],
+                 st_i[0] ? new_w[7:0]   : base_w[7:0]};
+        // Clean word
+        axi_wr(CSR_BASE + 16'h00, 32'h0000_0032, 2'd0);
+        axi_wr(16'h0040, base_w, 2'd0);
+        axi_wr_strb(16'h0040, new_w, st_i[3:0], st_i[1:0] % 3, b_resp);
+        axi_rd(16'h0040, rv, rr);
+        if (b_resp === 2'b00 && rv === exp_w && rr === 2'b00 && !irq_ce && !irq_ue)
+          ok_clean = ok_clean + 1;
+        else
+          $display("FAIL: wstrb_clean strb=%b bresp=%b got=%08h exp=%08h", st_i[3:0], b_resp, rv, exp_w);
+
+        // Single-bit fault in old word (word 16 = 0x0040, bit 12)
+        axi_wr(CSR_BASE + 16'h00, 32'h0000_0032, 2'd0);
+        axi_wr(CSR_BASE + 16'h24, 32'h0000_1000, 2'd0);
+        axi_wr(CSR_BASE + 16'h28, 32'h0000_0000, 2'd0);
+        axi_wr(CSR_BASE + 16'h2C, 32'h0000_100D, 2'd0); // word 16, wr_once
+        axi_wr(16'h0040, base_w, 2'd0);
+        axi_wr_strb(16'h0040, new_w, st_i[3:0], 2'd0, b_resp);
+        axi_rd(16'h0040, rv, rr);
+        if (b_resp === 2'b00 && rv === exp_w && rr === 2'b00 && !irq_ue &&
+            ((st_i == 0 || st_i == 15) ? 1'b1 : irq_ce))
+          ok_ce = ok_ce + 1;
+        else
+          $display("FAIL: wstrb_ce strb=%b bresp=%b got=%08h exp=%08h ce=%b ue=%b",
+                   st_i[3:0], b_resp, rv, exp_w, irq_ce, irq_ue);
+      end
+      check(ok_clean == 16, "axi_wstrb_all_16_clean");
+      check(ok_ce == 16, "axi_wstrb_all_16_with_old_ce");
+
+      // Partial write to UE word must NOT overwrite and must raise UE status + SLVERR
+      axi_wr(CSR_BASE + 16'h00, 32'h0000_0032, 2'd0);
+      axi_wr(CSR_BASE + 16'h24, 32'h0000_0003, 2'd0);
+      axi_wr(CSR_BASE + 16'h2C, 32'h0000_110D, 2'd0); // word 17 (0x0044)
+      axi_wr(16'h0044, 32'hDEAD_BEEF, 2'd0);
+      axi_wr_strb(16'h0044, 32'h0000_00FF, 4'b0001, 2'd0, b_resp);
+      check(b_resp === 2'b10 && irq_ue, "axi_wstrb_ue_aborts_slverr");
+      axi_rd(16'h0044, rv, rr);
+      axi_rd(CSR_BASE + 16'h0C, tmp, rr);
+      check(tmp[31:16] === 16'd2 && tmp[15:0] === 16'd0, "axi_wstrb_ue_preserved");
+
+      // Partial write to CSR must still return SLVERR
+      axi_wr_strb(CSR_BASE + 16'h08, 32'h0000_0055, 4'b0001, 2'd0, b_resp);
+      check(b_resp === 2'b10, "axi_wstrb_partial_csr_slverr");
+    end
+
+    // 8. Phase 6: Randomized AXI4-Lite ordering, backpressure (bready/rready), and WSTRB
+    begin : b_axi_rand
+      integer rseed, it, ord, bwait, rwait, bad_r, widx;
+      reg [31:0] amodel [0:15];
+      reg [31:0] wd, rd_v, exp_v;
+      reg [3:0]  ws;
+      reg [1:0]  br, rr2;
+      rseed = 424242;
+      bad_r = 0;
+      axi_wr(CSR_BASE + 16'h00, 32'h0000_0032, 2'd0);
+      axi_wr(CSR_BASE + 16'h2C, 32'd0, 2'd0);
+      for (it = 0; it < 16; it = it + 1) begin
+        amodel[it] = 32'h0102_0304 ^ (it * 32'h1111_0001);
+        axi_wr(it[15:0] << 2, amodel[it], 2'd0);
+      end
+      for (it = 0; it < 120; it = it + 1) begin
+        widx  = ($random(rseed) & 32'h7FFFFFFF) % 16;
+        ord   = ($random(rseed) & 32'h7FFFFFFF) % 3;
+        ws    = $random(rseed) & 4'hF;
+        wd    = $random(rseed);
+        bwait = ($random(rseed) & 32'h7FFFFFFF) % 4;
+        rwait = ($random(rseed) & 32'h7FFFFFFF) % 4;
+        if (it & 1) begin
+          bready = 1'b0;
+          axi_wr_strb(widx[15:0] << 2, wd, ws, ord[1:0], br);
+          // Hold bvalid under bready=0 backpressure and assert bresp stability
+          repeat (bwait) begin
+            @(posedge clk);
+            if (!bvalid || bresp !== br) bad_r = bad_r + 1;
+          end
+          @(negedge clk); bready = 1'b1;
+          @(posedge clk);
+          amodel[widx] = {ws[3] ? wd[31:24] : amodel[widx][31:24],
+                          ws[2] ? wd[23:16] : amodel[widx][23:16],
+                          ws[1] ? wd[15:8]  : amodel[widx][15:8],
+                          ws[0] ? wd[7:0]   : amodel[widx][7:0]};
+          if (br !== 2'b00) bad_r = bad_r + 1;
+        end else begin
+          rready = 1'b0;
+          axi_rd(widx[15:0] << 2, rd_v, rr2);
+          exp_v = amodel[widx];
+          // Hold rvalid under rready=0 backpressure and assert rdata/rresp stability
+          repeat (rwait) begin
+            @(posedge clk);
+            if (!rvalid || rresp !== rr2 || rdata !== rd_v) bad_r = bad_r + 1;
+          end
+          @(negedge clk); rready = 1'b1;
+          @(posedge clk);
+          if (rr2 !== 2'b00 || rd_v !== exp_v) bad_r = bad_r + 1;
+        end
+      end
+      bready = 1'b1; rready = 1'b1;
+      check(bad_r == 0, "axi_rand_order_backpressure_120");
+    end
 
     $display("SUMMARY: memshield_axil passed=%0d failed=%0d", pass_cnt, fail_cnt);
     if (fail_cnt != 0) $fatal(1, "AXI4-Lite testbench failed");

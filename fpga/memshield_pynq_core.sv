@@ -110,7 +110,8 @@ module memshield_pynq_core #(
   wire [38:0]       sram_wdata, sram_rdata;
 
   memshield_ctrl #(
-    .ADDR_W (ADDR_W)
+    .ADDR_W     (ADDR_W),
+    .NUM_SPARES (0)
   ) u_ctrl (
     .clk        (clk),
     .rst_n      (rst_n),
@@ -118,8 +119,10 @@ module memshield_pynq_core #(
     .req_ready  (req_ready),
     .req_we     (req_we),
     .req_is_csr (req_is_csr),
+    .req_csr_bank (1'b0),
     .req_addr   (req_addr),
     .req_wdata  (req_wdata),
+    .req_wstrb  (4'hF),
     .rsp_valid  (rsp_valid),
     .rsp_rdata  (rsp_rdata),
     .rsp_err    (rsp_err),

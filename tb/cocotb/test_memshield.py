@@ -34,8 +34,10 @@ async def reset_dut(dut):
     dut.req_valid.value = 0
     dut.req_we.value = 0
     dut.req_is_csr.value = 0
+    dut.req_csr_bank.value = 0
     dut.req_addr.value = 0
     dut.req_wdata.value = 0
+    dut.req_wstrb.value = 0xF
     await ClockCycles(dut.clk, 4)
     dut.rst_n.value = 1
     await RisingEdge(dut.clk)
@@ -255,9 +257,55 @@ async def test_all_mbist_backgrounds_and_abort(dut):
     await csr_wr(dut, CSR_CTRL, 0x36)
     await ClockCycles(dut.clk, 10)
     assert int(dut.mbist_busy.value) == 1
-    await csr_wr(dut, CSR_CTRL, 0x42)  # mbist_abort
-    await ClockCycles(dut.clk, 2)
-    assert int(dut.mbist_busy.value) == 0
+    await csr_wr(dut, CSR_CTRL, 0x42)  # mbist_abort -> runs zero-init sweep first
+    for _ in range(40):
+        await RisingEdge(dut.clk)
+        if int(dut.mbist_busy.value) == 0:
+            break
+    assert int(dut.mbist_busy.value) == 0 and int(dut.mbist_done.value) == 0
     await mem_wr(dut, 1, 0x1357_9BDF)
     got, err = await mem_rd(dut, 1)
     assert got == 0x1357_9BDF and err == 0
+
+
+@cocotb.test()
+async def test_v2_cmd_only_overlap_7bg_bisr(dut):
+    cocotb.start_soon(Clock(dut.clk, 10, units="ns").start())
+    await reset_dut(dut)
+
+    # Extended v2 version & BISR capabilities via bank 1
+    dut.req_csr_bank.value = 1
+    assert await csr_rd(dut, 0xF) == 0x4D530200
+    assert await csr_rd(dut, 0x3) == 0x02050002
+    dut.req_csr_bank.value = 0
+
+    # CTRL[31] command-only preserves scrub/background config
+    await csr_wr(dut, CSR_CTRL, 0x0133)
+    await csr_wr(dut, CSR_CTRL, 0x8000_0020)
+    assert await csr_rd(dut, CSR_CTRL) == 0x0103
+
+    # Overlapping MBIST start rejected with rsp_err=2
+    await csr_wr(dut, CSR_CTRL, 0x00B6)
+    await ClockCycles(dut.clk, 3)
+    _, err = await bus_txn(dut, 1, 1, CSR_CTRL, 0x0136)
+    assert err == 2
+    for _ in range(400):
+        await RisingEdge(dut.clk)
+        if int(dut.mbist_busy.value) == 0:
+            break
+    assert int(dut.mbist_done.value) == 1 and int(dut.mbist_fail.value) == 0
+
+    # 7-BG sequential sweep
+    dut.req_csr_bank.value = 1
+    await csr_wr(dut, 0x4, 0x8)
+    dut.req_csr_bank.value = 0
+    await csr_wr(dut, CSR_CTRL, 0x8000_0034)
+    for _ in range(2500):
+        await RisingEdge(dut.clk)
+        if int(dut.mbist_done.value) == 1 and int(dut.mbist_busy.value) == 0:
+            break
+    dut.req_csr_bank.value = 1
+    mcyc = await csr_rd(dut, 0x6)
+    icyc = await csr_rd(dut, 0x7)
+    dut.req_csr_bank.value = 0
+    assert mcyc == 1680 and icyc == 16 and int(dut.mbist_fail.value) == 0

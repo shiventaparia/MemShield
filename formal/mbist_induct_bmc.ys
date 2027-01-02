@@ -1,0 +1,6 @@
+read -formal -DMEMSHIELD_MBIST_INDUCT -sv rtl/memshield_mbist.sv
+prep -top memshield_mbist
+async2sync
+select -assert-any t:$assert
+select -assert-any t:$assume
+write_smt2 -wires build/mbist_induct_formal.smt2

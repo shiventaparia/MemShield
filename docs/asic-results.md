@@ -145,6 +145,60 @@ The archived and revised LibreLane final warning summaries match. Global placeme
 
 ## Known Signoff Blockers (`chipflow`)
 
-- `parasitic_validation`: OpenRCX extraction rules are the PDK's; no independent silicon or field-solver correlation.
+- `parasitic_validation`: OpenRCX extraction rules are the PDK's; no independent silicon or field-solver correlation. Replaying the same SPEF through OpenSTA validates repeatability only, **not** independent extraction accuracy.
 - `simulation`: Icarus ignores SDF `TIMINGCHECK` entries (`1,027` at `c198b77`, `1,069` at `894517c`); setup and hold are covered by static timing only.
 - `development mode`: macro-only flow (no pad ring, SRAM hard macro, submission bundle, or foundry precheck).
+
+## v2 Measured IHP SG13G2 Physical Run (`ff0ff65`, Actions Run `53275785172`)
+
+Dispatched via [`.github/workflows/asic-chipflow.yml`](../.github/workflows/asic-chipflow.yml) on exact commit `ff0ff65` (`memshield_top`, `NUM_SPARES=2`, `18×39b` exact-depth FF SRAM, 7-BG March C−, BISR/BIRA, scrubber v2, bank 0 + bank 1 CSRs, `CTS_DISTANCE_BETWEEN_BUFFERS = 180` µm, `20.0 ns / 50 MHz`). Build: `run-20270102T090403.396675Z-e502360b2c35` ([JSON report](reports/sg13g2-ff0ff65.json)). **`signoff_ready: false`**.
+
+**`23 / 24` required checks PASSED** (`flow_errors: []`, `stage_errors: {}`, `0` DRC errors, Netgen LVS matched uniquely, `0` antenna/routing/XOR/power violations, all `8/8 × 4` routed gate-level + SDF sims passed, `0` setup/hold/cap violations across all 3 corners). **Clock tree (`clkbuf_0_clk/X`) stayed clean** despite `+40.2%` die growth!
+
+| Metric | Archived `15eb45d` (v1) | **Measured `ff0ff65` (v2 + BISR, 2 sp)** | Delta |
+| --- | ---: | ---: | ---: |
+| Required checks passed | **`24/24`** | `23/24` (`timing_limits` only) | `-1` (data-net repair) |
+| Die area | `251,791 µm²` | **`352,968 µm²`** | `+40.2%` |
+| Core area | `230,890 µm²` | **`327,125 µm²`** | `+41.7%` |
+| Logic / FF / buffer cells (`util%`) | `8,538` | **`13,211`** (`57.961%`, `30,799` incl. fill/decap) | `+54.7%` |
+| Total wirelength | `333,067 µm` | **`560,633 µm`** | `+68.3%` |
+| Power (`typ 1.20 V, 25 °C @ 50 MHz`) | `5.512 mW` | **`8.273 mW`** | `+50.1%` |
+| `fast_1p32V_m40C` setup / hold (`Fmax`) | `+11.442 / +0.107 ns` | **`+11.403 / +0.114 ns`** (`116.32 MHz`) | `-0.039 ns` |
+| `typ_1p20V_25C` setup / hold (`Fmax`) | `+9.820 / +0.287 ns` | **`+9.017 / +0.300 ns`** (`91.05 MHz`) | `-0.803 ns` |
+| `slow_1p08V_125C` setup / hold (`Fmax`) | `+6.265 / +0.379 ns` (`72.80 MHz`) | **`+4.938 / +0.324 ns`** (`66.39 MHz`) | `-6.41 MHz` |
+| `slew_vio` / `cap_vio` / `fanout_vio` (slow) | `0 / 0 / 0` | `4 / 0 / 1` (fast & typ: `0 / 0 / 1`) | post-CTS data nets |
+
+*Exact `timing_limits` failures from `stages/signoff/*/limits.rpt` (not clock tree):*
+- `max fanout` (all 3 corners): `fanout612/X` (`sg13g2_buf_1` driving `_03105_`) has fanout `9` vs. Liberty limit `8` (`-1`).
+- `max slew` (`slow_1p08V_125C` only): `_09532_/Y` (`sg13g2_nor4_1` driving `fanout767/768/770`) has slew `2.72 ns` vs. limit `2.51 ns` (`-0.21 ns`).
+- *Fix for next ASIC tuning pass:* tighten LibreLane data-net repair margin (e.g., `MAX_FANOUT_CONSTRAINT = 6` or `MAX_SLEW_CONSTRAINT` headroom) without changing Liberty limits or suppressing checks.
+
+![Routed IHP SG13G2 GDSII layout of MemShield v2](assets/memshield_v2_gds.png)
+
+## v2 Pre-P&R Architectural Trade-Off Analysis (`A–E`, Identical Yosys `0.23` Runs)
+
+Reproduced by `make tradeoffs` (`scripts/tradeoff_analysis.py`, `build/tradeoffs.json`): **measured pre-place-and-route synthesis only** (not silicon or routed area).
+
+| Config | Description | Generic `memshield_top` (`DEPTH=16`) | Generic FFs | XC7 `memshield_axil` (`DEPTH=1,024`) | XC7 FFs | XC7 BRAM |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| **A** | Baseline (`531719a`) | `7,513` | `1,067` | `967` est. LCs | `553` | `3×RAMB18E1` (1.5 tiles) |
+| **B** | v2 Enhanced MBIST + Recovery (`0` spares) | `9,674` | `1,306` | `1,683` est. LCs | `812` | `3×RAMB18E1` (1.5 tiles) |
+| **C** | v2 + BISR (`1` spare) | `10,191` (`+5.3%` vs B) | `1,380` | `1,859` est. LCs | `861` | `2×RAMB36E1` (2.0 tiles) |
+| **D** | v2 + BISR (`2` spares) | `10,430` (`+7.8%` vs B) | `1,431` | `1,924` est. LCs | `880` | `2×RAMB36E1` (2.0 tiles) |
+| **E** | v2 + BISR (`4` spares) | `10,913` (`+12.8%` vs B) | `1,535` | `2,082` est. LCs | `918` | `2×RAMB36E1` (2.0 tiles) |
+
+*Two real hardware findings from this sweep:*
+1. Rewriting `rtl/memshield_sram_ff.sv` with explicit per-word `generate` storage eliminated Yosys `memory_map`'s power-of-two padding (`17 → 32` words = `1,248` FFs), saving `585` FFs and `~2,724` generic cells on Config C alone (and `1,433` cells even on Config B).
+2. Crossing `1,024 → 1,025+` words on Xilinx 7-series shifts BRAM inference from `3×RAMB18E1` (`1.5` tiles) to `2×RAMB36E1` (`2.0` tiles) because Block RAM depth jumps from `1024` to `2048` (`+0.5` BRAM tile fixed cost for `1, 2,` or `4` spares).
+
+![Pre-P&R area overhead across configurations A-E](assets/tradeoff_area_spares.svg)
+
+### Test Duration Comparison (`1,024` Words @ `100 MHz`, Exact Cycle Formula)
+
+| Mode | March Cycles | Recovery (`ELEM_CLR`) Cycles | Total Duration (µs) |
+| --- | ---: | ---: | ---: |
+| v1 1-BG (raw, no recovery) | `15,360` | `0` | `153.60` |
+| v2 1-BG + zero-init | `15,360` | `1,024` | `163.84` |
+| v2 4-BG + zero-init | `61,440` | `1,024` | `624.64` |
+| v2 7-BG + zero-init | `107,520` | `1,024` | `1,085.44` |
+

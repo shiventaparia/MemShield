@@ -55,12 +55,12 @@ def render_architecture() -> str:
   </defs>
 
   <rect width="{w}" height="{h}" fill="#f8fafc" rx="12"/>
-  <text x="28" y="36" font-size="20" font-weight="700" fill="#0f172a">MemShield Architecture — ECC + Scrubbing + March C− MBIST Controller</text>
-  <text x="28" y="57" font-size="12.5" fill="#475569">Single shared OpenTitan SECDED(39,32) encoder/decoder · 1-cycle pipelined CE repair · strict UE non-writeback · host-priority arbiter · flat Verilog macro for IHP SG13G2</text>
+  <text x="28" y="36" font-size="20" font-weight="700" fill="#0f172a">MemShield v2 Architecture — ECC + Scrub + 7-BG March C− + Word-Level BISR</text>
+  <text x="28" y="57" font-size="12.5" fill="#475569">Single shared OpenTitan SECDED(39,32) pair · ECC-safe partial RMW · strict UE non-writeback · bounded anti-starvation scrub · spare-word BISR/BIRA</text>
 
   <!-- Outer macro frame -->
   <rect x="195" y="78" width="895" height="512" rx="12" fill="#ffffff" stroke="#94a3b8" stroke-width="1.5" stroke-dasharray="6,4"/>
-  <text x="212" y="100" font-size="11.5" font-weight="700" fill="#64748b">memshield_top (default ADDR_W = 4, 16 × 39-bit = 64 B payload + 7-bit ECC)</text>
+  <text x="212" y="100" font-size="11.5" font-weight="700" fill="#64748b">memshield_top (default ADDR_W=4, NUM_SPARES=2 → 18 × 39-bit physical storage; AXI/PYNQ: 1,026 × 39-bit)</text>
 
   <!-- ctrl frame -->
   <rect x="215" y="114" width="665" height="456" rx="10" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="1.2"/>
@@ -89,28 +89,28 @@ def render_architecture() -> str:
 
   <!-- CSR Bank & Telemetry -->
   <rect x="236" y="156" width="198" height="170" rx="8" fill="#e0f2fe" stroke="#0284c7" stroke-width="1.5" filter="url(#shadow)"/>
-  <text x="335" y="179" font-size="13" font-weight="700" fill="#0c4a6e" text-anchor="middle">CSR Bank (16 × 32-bit)</text>
-  <text x="248" y="200" font-size="10.5" fill="#0f172a">• CTRL / STATUS / CONFIG</text>
-  <text x="248" y="218" font-size="10.5" fill="#0f172a">• SCRUB_INTERVAL (16-bit)</text>
-  <text x="248" y="236" font-size="10.5" fill="#0f172a">• ERR_CNT: CE/UE (saturating)</text>
-  <text x="248" y="254" font-size="10.5" fill="#0f172a">• SCRUB_CNT: fix / pass</text>
-  <text x="248" y="272" font-size="10.5" fill="#0f172a">• LAST_ERR: syn[6:0], src, addr</text>
-  <text x="248" y="290" font-size="10.5" fill="#0f172a">• MBIST_FAIL_INFO &amp; 39b mask</text>
-  <text x="248" y="308" font-size="10.5" fill="#0f172a">• INJ_MASK / INJ_CTRL / CNT</text>
+  <text x="335" y="179" font-size="13" font-weight="700" fill="#0c4a6e" text-anchor="middle">CSR Bank 0 + Bank 1</text>
+  <text x="248" y="200" font-size="10" fill="#0f172a">• 0x1000..103C: legacy v1 (16 regs)</text>
+  <text x="248" y="218" font-size="10" fill="#0f172a">• 0x1040..107C: UNMAPPED (SLVERR)</text>
+  <text x="248" y="236" font-size="10" fill="#0f172a">• 0x1080..10BC: BISR / 7-BG / Scrub</text>
+  <text x="248" y="254" font-size="10" fill="#0f172a">• CTRL[31] cmd_only · seq &amp; rej</text>
+  <text x="248" y="272" font-size="10" fill="#0f172a">• march_cyc / init_cyc split</text>
+  <text x="248" y="290" font-size="10" fill="#0f172a">• IRQ_MASK · repeat-err · CE thresh</text>
+  <text x="248" y="308" font-size="10" fill="#0f172a">• VERSION_EXT = 0x4D53_0200</text>
 
   <!-- Controller FSM & Arbiter -->
   <rect x="236" y="346" width="198" height="118" rx="8" fill="#ede9fe" stroke="#7c3aed" stroke-width="1.5" filter="url(#shadow)"/>
-  <text x="335" y="369" font-size="13" font-weight="700" fill="#4c1d95" text-anchor="middle">6-State Arbiter FSM</text>
-  <text x="248" y="390" font-size="10.5" fill="#1e1b4b">ST_IDLE · ST_HOST_RD_WAIT</text>
-  <text x="248" y="407" font-size="10.5" fill="#1e1b4b">ST_DEMAND_WB · ST_SCRUB_WAIT</text>
-  <text x="248" y="424" font-size="10.5" fill="#1e1b4b">ST_SCRUB_WB · ST_MBIST</text>
-  <text x="248" y="446" font-size="10" font-weight="600" fill="#6d28d9">Host priority · atomic repair WB</text>
+  <text x="335" y="369" font-size="13" font-weight="700" fill="#4c1d95" text-anchor="middle">7-State Arbiter FSM</text>
+  <text x="248" y="390" font-size="10" fill="#1e1b4b">ST_IDLE · ST_HOST_RD_WAIT</text>
+  <text x="248" y="406" font-size="10" fill="#1e1b4b">ST_HOST_RMW_WAIT (ECC wstrb)</text>
+  <text x="248" y="422" font-size="10" fill="#1e1b4b">ST_DEMAND_WB · ST_SCRUB_WAIT/WB</text>
+  <text x="248" y="446" font-size="10" font-weight="600" fill="#6d28d9">ST_MBIST · force_req preempt</text>
 
   <!-- Autonomous Scrubber -->
   <rect x="236" y="482" width="198" height="72" rx="8" fill="#dcfce7" stroke="#059669" stroke-width="1.5" filter="url(#shadow)"/>
   <text x="335" y="504" font-size="12.5" font-weight="700" fill="#064e3b" text-anchor="middle">memshield_scrubber</text>
-  <text x="335" y="523" font-size="10.5" fill="#065f46" text-anchor="middle">periodic / scrub_once sweep</text>
-  <text x="335" y="540" font-size="10" fill="#047857" text-anchor="middle">pauses cleanly during MBIST</text>
+  <text x="248" y="523" font-size="10" fill="#065f46">SCRUB_MAX_WAIT=64 anti-starve</text>
+  <text x="248" y="540" font-size="10" fill="#047857">high-prio · adaptive · pause in MBIST</text>
 
   <!-- OpenTitan Encoder -->
   <rect x="466" y="156" width="186" height="82" rx="8" fill="#dbeafe" stroke="#2563eb" stroke-width="1.6" filter="url(#shadow)"/>
@@ -142,30 +142,34 @@ def render_architecture() -> str:
 
   <!-- March C- MBIST Engine -->
   <rect x="466" y="472" width="392" height="82" rx="8" fill="#ecfdf5" stroke="#059669" stroke-width="1.6" filter="url(#shadow)"/>
-  <text x="662" y="495" font-size="13" font-weight="700" fill="#064e3b" text-anchor="middle">memshield_mbist — Canonical March C− (10N)</text>
-  <text x="662" y="514" font-size="10.5" fill="#065f46" text-anchor="middle">M0: ⇑(w0) · M1: ⇑(r0,w1) · M2: ⇑(r1,w0) · M3: ⇓(r0,w1) · M4: ⇓(r1,w0) · M5: ⇑(r0)</text>
-  <text x="662" y="534" font-size="10" fill="#047857" text-anchor="middle">Full 39-bit raw codeword testing · 4 selectable backgrounds (00 / 2A / 33 / 0F) · 240 cyc @ DEPTH=16</text>
+  <text x="662" y="495" font-size="13" font-weight="700" fill="#064e3b" text-anchor="middle">memshield_mbist — 7-BG March C− + ELEM_CLR Recovery</text>
+  <text x="662" y="514" font-size="10" fill="#065f46" text-anchor="middle">M0: ⇑(w0) · M1: ⇑(r0,w1) · M2: ⇑(r1,w0) · M3: ⇓(r0,w1) · M4: ⇓(r1,w0) · M5: ⇑(r0) · CLR: ⇑(w0)</text>
+  <text x="662" y="534" font-size="9.5" fill="#047857" text-anchor="middle">7 backgrounds (741/741 intra-word CFid) · raw 39b · spare-range test · fail_pulse → BIRA · 240+16 cyc @ 16w</text>
 
-  <!-- SRAM Mux -->
-  <rect x="708" y="302" width="136" height="122" rx="8" fill="#334155" filter="url(#shadow)"/>
-  <text x="776" y="328" font-size="12" font-weight="700" fill="#ffffff" text-anchor="middle">SRAM Port</text>
-  <text x="776" y="346" font-size="12" font-weight="700" fill="#ffffff" text-anchor="middle">MUX</text>
-  <text x="776" y="370" font-size="10" fill="#cbd5e1" text-anchor="middle">1. Host WR/RD</text>
-  <text x="776" y="386" font-size="10" fill="#cbd5e1" text-anchor="middle">2. Scrub / Repair WB</text>
-  <text x="776" y="402" font-size="10" fill="#cbd5e1" text-anchor="middle">3. March C− MBIST</text>
+  <!-- BISR / BIRA Translation -->
+  <rect x="708" y="294" width="136" height="146" rx="8" fill="#334155" filter="url(#shadow)"/>
+  <text x="776" y="317" font-size="12" font-weight="700" fill="#fbbf24" text-anchor="middle">memshield_bisr</text>
+  <text x="776" y="335" font-size="9.5" fill="#e2e8f0" text-anchor="middle">BIRA + Addr Xlate</text>
+  <text x="776" y="355" font-size="9.5" fill="#cbd5e1" text-anchor="middle">• Spare-first test</text>
+  <text x="776" y="371" font-size="9.5" fill="#cbd5e1" text-anchor="middle">• Dup suppress</text>
+  <text x="776" y="387" font-size="9.5" fill="#cbd5e1" text-anchor="middle">• Even-parity LUT</text>
+  <text x="776" y="403" font-size="9.5" fill="#cbd5e1" text-anchor="middle">• Bypass diag MBIST</text>
+  <text x="776" y="419" font-size="9.5" fill="#7dd3fc" text-anchor="middle">Volatile (not eFuse)</text>
 
   <!-- SRAM Array -->
-  <rect x="910" y="250" width="160" height="210" rx="10" fill="#0f766e" filter="url(#shadow)"/>
-  <text x="990" y="282" font-size="13.5" font-weight="700" fill="#ffffff" text-anchor="middle">memshield_sram_ff</text>
-  <text x="990" y="304" font-size="11" fill="#ccfbf1" text-anchor="middle">16 × 39-bit array</text>
-  <rect x="928" y="320" width="90" height="90" rx="4" fill="#14b8a6" stroke="#ccfbf1"/>
-  <text x="973" y="362" font-size="10.5" font-weight="700" fill="#042f2e" text-anchor="middle">32-bit</text>
-  <text x="973" y="377" font-size="10.5" font-weight="700" fill="#042f2e" text-anchor="middle">Data</text>
-  <rect x="1020" y="320" width="32" height="90" rx="4" fill="#fbbf24" stroke="#fef3c7"/>
-  <text x="1036" y="362" font-size="9.5" font-weight="700" fill="#78350f" text-anchor="middle">7b</text>
-  <text x="1036" y="376" font-size="9.5" font-weight="700" fill="#78350f" text-anchor="middle">ECC</text>
-  <text x="990" y="434" font-size="10" fill="#99f6e4" text-anchor="middle">1-cycle sync read</text>
-  <text x="990" y="449" font-size="10" fill="#99f6e4" text-anchor="middle">624 storage FFs + reset</text>
+  <rect x="910" y="220" width="160" height="260" rx="10" fill="#0f766e" filter="url(#shadow)"/>
+  <text x="990" y="248" font-size="12.5" font-weight="700" fill="#ffffff" text-anchor="middle">SRAM (FF / BRAM)</text>
+  <text x="990" y="268" font-size="10.5" fill="#ccfbf1" text-anchor="middle">(DEPTH + SPARES) × 39b</text>
+  <rect x="928" y="282" width="90" height="106" rx="4" fill="#14b8a6" stroke="#ccfbf1"/>
+  <text x="973" y="330" font-size="10.5" font-weight="700" fill="#042f2e" text-anchor="middle">32-bit</text>
+  <text x="973" y="345" font-size="10.5" font-weight="700" fill="#042f2e" text-anchor="middle">Data</text>
+  <rect x="1020" y="282" width="32" height="106" rx="4" fill="#fbbf24" stroke="#fef3c7"/>
+  <text x="1036" y="330" font-size="9.5" font-weight="700" fill="#78350f" text-anchor="middle">7b</text>
+  <text x="1036" y="344" font-size="9.5" font-weight="700" fill="#78350f" text-anchor="middle">ECC</text>
+  <rect x="928" y="396" width="124" height="36" rx="4" fill="#f97316" stroke="#ffedd5"/>
+  <text x="990" y="418" font-size="9.5" font-weight="700" fill="#ffffff" text-anchor="middle">NUM_SPARES × 39b</text>
+  <text x="990" y="452" font-size="9.5" fill="#99f6e4" text-anchor="middle">Exact DEPTH FFs (no 2^N pad)</text>
+  <text x="990" y="467" font-size="9.5" fill="#99f6e4" text-anchor="middle">XC7: 2×RAMB36E1 w/ spares</text>
 
   <!-- Connections -->
   <line x1="166" y1="242" x2="234" y2="242" stroke="#0284c7" stroke-width="2.2" marker-end="url(#arrBlue)"/>
@@ -401,11 +405,91 @@ def render_waveform_svg(
     return f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" font-family="JetBrains Mono, Consolas, Inter, monospace">{"".join(elems)}</svg>\n'
 
 
+def render_bisr_flow() -> str:
+    w, h = 980, 360
+    return f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" font-family="Inter, Segoe UI, Arial, sans-serif">
+  <defs>
+    <marker id="ba" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+      <path d="M0,1 L9,5 L0,9 z" fill="#334155"/>
+    </marker>
+  </defs>
+  <rect width="{w}" height="{h}" fill="#f8fafc" rx="12"/>
+  <text x="26" y="32" font-size="17" font-weight="700" fill="#0f172a">Word-Level BISR / BIRA Flow &amp; Logical-to-Physical Translation</text>
+  <text x="26" y="51" font-size="11.5" fill="#475569">Real extra physical words [DEPTH .. DEPTH+NUM_SPARES−1] · volatile even-parity FF repair table (not eFuse/OTP, not physical row redundancy)</text>
+
+  <!-- 5-stage horizontal flow -->
+  <rect x="26" y="76" width="166" height="80" rx="8" fill="#dbeafe" stroke="#2563eb" stroke-width="1.4"/>
+  <text x="109" y="101" font-size="11.5" font-weight="700" fill="#1e3a8a" text-anchor="middle">1. Test Spares First</text>
+  <text x="109" y="119" font-size="9.5" fill="#1e40af" text-anchor="middle">spare_test_start (bit 6)</text>
+  <text x="109" y="134" font-size="9.5" fill="#1e40af" text-anchor="middle">March C− on [DEPTH..]</text>
+  <text x="109" y="148" font-size="9" fill="#3b82f6" text-anchor="middle">marks spare_ok_q[s]</text>
+
+  <rect x="216" y="76" width="166" height="80" rx="8" fill="#fef3c7" stroke="#d97706" stroke-width="1.4"/>
+  <text x="299" y="101" font-size="11.5" font-weight="700" fill="#92400e" text-anchor="middle">2. Physical MBIST</text>
+  <text x="299" y="119" font-size="9.5" fill="#b45309" text-anchor="middle">bypass=1 (raw array)</text>
+  <text x="299" y="134" font-size="9.5" fill="#b45309" text-anchor="middle">faults cannot hide behind</text>
+  <text x="299" y="148" font-size="9" fill="#b45309" text-anchor="middle">active spare mappings</text>
+
+  <rect x="406" y="76" width="166" height="80" rx="8" fill="#fee2e2" stroke="#dc2626" stroke-width="1.4"/>
+  <text x="489" y="101" font-size="11.5" font-weight="700" fill="#991b1b" text-anchor="middle">3. BIRA Allocation</text>
+  <text x="489" y="119" font-size="9.5" fill="#b91c1c" text-anchor="middle">dup addr → multi_hit=1</text>
+  <text x="489" y="134" font-size="9.5" fill="#b91c1c" text-anchor="middle">only healthy free spares</text>
+  <text x="489" y="148" font-size="9" fill="#b91c1c" text-anchor="middle">else spare_exhausted=1</text>
+
+  <rect x="596" y="76" width="166" height="80" rx="8" fill="#ede9fe" stroke="#7c3aed" stroke-width="1.4"/>
+  <text x="679" y="101" font-size="11.5" font-weight="700" fill="#4c1d95" text-anchor="middle">4. Logical Verify</text>
+  <text x="679" y="119" font-size="9.5" fill="#6d28d9" text-anchor="middle">verify_start (bypass=0)</text>
+  <text x="679" y="134" font-size="9.5" fill="#6d28d9" text-anchor="middle">March C− remaps via LUT</text>
+  <text x="679" y="148" font-size="9" fill="#6d28d9" text-anchor="middle">sets post_repair_verified</text>
+
+  <rect x="786" y="76" width="166" height="80" rx="8" fill="#dcfce7" stroke="#059669" stroke-width="1.4"/>
+  <text x="869" y="101" font-size="11.5" font-weight="700" fill="#064e3b" text-anchor="middle">5. Transparent Host</text>
+  <text x="869" y="119" font-size="9.5" fill="#065f46" text-anchor="middle">host R/W, RMW &amp; scrub</text>
+  <text x="869" y="134" font-size="9.5" fill="#065f46" text-anchor="middle">hit healthy spare word</text>
+  <text x="869" y="148" font-size="9" fill="#047857" text-anchor="middle">parity err disables entry</text>
+
+  <line x1="192" y1="116" x2="214" y2="116" stroke="#334155" stroke-width="1.8" marker-end="url(#ba)"/>
+  <line x1="382" y1="116" x2="404" y2="116" stroke="#334155" stroke-width="1.8" marker-end="url(#ba)"/>
+  <line x1="572" y1="116" x2="594" y2="116" stroke="#334155" stroke-width="1.8" marker-end="url(#ba)"/>
+  <line x1="762" y1="116" x2="784" y2="116" stroke="#334155" stroke-width="1.8" marker-end="url(#ba)"/>
+
+  <!-- Concrete mapping example for 1,024-word PYNQ-Z2 array, NUM_SPARES=2 -->
+  <rect x="26" y="182" width="926" height="148" rx="9" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.3"/>
+  <text x="46" y="206" font-size="12.5" font-weight="700" fill="#0f172a">Example Mapping — DEPTH = 1,024, NUM_SPARES = 2 (PHY_ADDR_W = 11, PHY_DEPTH = 1,026)</text>
+
+  <rect x="46" y="224" width="150" height="44" rx="5" fill="#f1f5f9" stroke="#94a3b8"/>
+  <text x="121" y="243" font-size="10.5" font-weight="700" fill="#0f172a" text-anchor="middle">Logical 0x008</text>
+  <text x="121" y="259" font-size="9.5" fill="#64748b" text-anchor="middle">clean → miss LUT</text>
+  <line x1="196" y1="246" x2="250" y2="246" stroke="#334155" stroke-width="1.5" marker-end="url(#ba)"/>
+  <rect x="252" y="224" width="160" height="44" rx="5" fill="#e2e8f0" stroke="#64748b"/>
+  <text x="332" y="243" font-size="10.5" font-weight="700" fill="#0f172a" text-anchor="middle">Physical 0x008</text>
+  <text x="332" y="259" font-size="9.5" fill="#475569" text-anchor="middle">main array (unchanged)</text>
+
+  <rect x="46" y="276" width="150" height="44" rx="5" fill="#fee2e2" stroke="#dc2626"/>
+  <text x="121" y="295" font-size="10.5" font-weight="700" fill="#991b1b" text-anchor="middle">Logical 0x009</text>
+  <text x="121" y="311" font-size="9.5" fill="#b91c1c" text-anchor="middle">SA1@bit35 → LUT[0] hit</text>
+  <line x1="196" y1="298" x2="250" y2="298" stroke="#dc2626" stroke-width="1.8" marker-end="url(#ba)"/>
+  <rect x="252" y="276" width="160" height="44" rx="5" fill="#dcfce7" stroke="#059669"/>
+  <text x="332" y="295" font-size="10.5" font-weight="700" fill="#064e3b" text-anchor="middle">Physical 0x400 (1024)</text>
+  <text x="332" y="311" font-size="9.5" fill="#065f46" text-anchor="middle">spare #0 (bypassed bad 9)</text>
+
+  <rect x="448" y="224" width="484" height="96" rx="7" fill="#f8fafc" stroke="#94a3b8" stroke-width="1"/>
+  <text x="466" y="246" font-size="10.5" font-weight="700" fill="#1e293b">Repair Table Entry CSR Layout (CSR_BISR_ENTRY = 0x1088)</text>
+  <text x="466" y="266" font-size="10" font-family="Consolas, monospace" fill="#0f172a">[15:0]  bad_log_addr = 0x0009   [20:16] spare_idx = 0</text>
+  <text x="466" y="284" font-size="10" font-family="Consolas, monospace" fill="#0f172a">[21]    valid=1  [22] spare_ok=1  [23] even_parity=^{{1,sp,addr}}</text>
+  <text x="466" y="302" font-size="10" font-family="Consolas, monospace" fill="#059669">[24]    multi_hit=1 (duplicate M1/M3/M5 hits → 1 spare consumed)</text>
+
+  <text x="26" y="{h - 12}" font-size="10" fill="#64748b">Source: rtl/memshield_bisr.sv · formal/bisr_bmc.ys (BMC depth 10 + unbounded k=1 induction + 6/6 covers) · tb/memshield_bisr_tb.sv (12/12 checks, 10 scenarios).</text>
+</svg>
+'''
+
+
 def main() -> None:
     ASSETS.mkdir(parents=True, exist_ok=True)
     (ASSETS / "architecture.svg").write_text(render_architecture(), encoding="utf-8")
     (ASSETS / "secded_matrix.svg").write_text(render_secded_matrix(), encoding="utf-8")
-    print("Wrote docs/assets/architecture.svg and docs/assets/secded_matrix.svg")
+    (ASSETS / "bisr_flow.svg").write_text(render_bisr_flow(), encoding="utf-8")
+    print("Wrote docs/assets/architecture.svg, secded_matrix.svg, and bisr_flow.svg")
 
     if not VCD_PATH.is_file():
         print(f"Skipping VCD waveforms ({VCD_PATH} not found)")

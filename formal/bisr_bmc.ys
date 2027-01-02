@@ -1,0 +1,7 @@
+read -formal -DMEMSHIELD_BISR_FORMAL -sv rtl/memshield_bisr.sv
+prep -top memshield_bisr
+async2sync
+select -assert-any t:$assert
+select -assert-any t:$assume
+select -assert-any t:$cover
+write_smt2 -wires build/bisr_formal.smt2

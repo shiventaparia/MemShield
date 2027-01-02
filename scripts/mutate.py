@@ -18,8 +18,8 @@ MUTANTS = [
     (
         "ue_allows_writeback",
         "rtl/memshield_ctrl.sv",
-        "            // Never write back on uncorrectable double-bit error\n            state_q <= ST_IDLE;",
-        "            wb_data_q <= dec_data_o;\n            wb_addr_q <= sram_addr_q;\n            state_q   <= ST_DEMAND_WB;",
+        "            if (ue_cnt_q != 16'hFFFF) begin\n              ue_cnt_q <= ue_cnt_q + 16'd1;\n            end\n            // Never write back on uncorrectable double-bit error\n            state_q <= ST_IDLE;\n          end else begin\n            state_q <= ST_IDLE;\n          end",
+        "            if (ue_cnt_q != 16'hFFFF) begin\n              ue_cnt_q <= ue_cnt_q + 16'd1;\n            end\n            wb_data_q <= dec_data_o;\n            wb_addr_q <= sram_addr_q;\n            state_q   <= ST_DEMAND_WB;\n          end else begin\n            state_q <= ST_IDLE;\n          end",
         "sys",
     ),
     (
@@ -32,8 +32,8 @@ MUTANTS = [
     (
         "skip_demand_scrub_wb",
         "rtl/memshield_ctrl.sv",
-        "            if (demand_scrub_en_q) begin\n              wb_data_q <= dec_data_o;\n              wb_addr_q <= sram_addr_q;\n              state_q   <= ST_DEMAND_WB;\n            end",
-        "            if (1'b0) begin\n              wb_data_q <= dec_data_o;\n              wb_addr_q <= sram_addr_q;\n              state_q   <= ST_DEMAND_WB;\n            end",
+        "            if (demand_scrub_en_q) begin\n              wb_data_q   <= dec_data_o;\n              wb_addr_q   <= sram_addr_q;\n              wb_is_fix_q <= 1'b1;\n              state_q     <= ST_DEMAND_WB;\n            end",
+        "            if (1'b0) begin\n              wb_data_q   <= dec_data_o;\n              wb_addr_q   <= sram_addr_q;\n              wb_is_fix_q <= 1'b1;\n              state_q     <= ST_DEMAND_WB;\n            end",
         "sys",
     ),
     (
@@ -67,8 +67,8 @@ MUTANTS = [
     (
         "break_rd_inj_disarm",
         "rtl/memshield_ctrl.sv",
-        "          if (inj_rd_fire) begin\n            inj_arm_q <= 1'b0;",
-        "          if (inj_rd_fire) begin\n            inj_arm_q <= 1'b1;",
+        "        ST_HOST_RD_WAIT: begin\n          rsp_valid <= 1'b1;\n          rsp_rdata <= dec_data_o;\n          rsp_err   <= dec_err_o;\n\n          if (inj_rd_fire) begin\n            inj_arm_q <= 1'b0;",
+        "        ST_HOST_RD_WAIT: begin\n          rsp_valid <= 1'b1;\n          rsp_rdata <= dec_data_o;\n          rsp_err   <= dec_err_o;\n\n          if (inj_rd_fire) begin\n            inj_arm_q <= 1'b1;",
         "sys",
     ),
     (
@@ -88,8 +88,8 @@ MUTANTS = [
     (
         "mbist_drop_bg_pattern",
         "rtl/memshield_mbist.sv",
-        "      2'b01:   bg_word = 39'h2A_AAAA_AAAA;",
-        "      2'b01:   bg_word = 39'h00_0000_0000;",
+        "        3'd1:    bg_word[bi] = bi[0];",
+        "        3'd1:    bg_word[bi] = 1'b0;",
         "mbist",
     ),
     (
@@ -99,6 +99,76 @@ MUTANTS = [
         "            inj_bit_valid_q  <= 1'b0;",
         "sys",
     ),
+    (
+        "mbist_skip_zero_clr",
+        "rtl/memshield_mbist.sv",
+        "                elem_q  <= ELEM_CLR;\n                addr_q  <= min_addr_q;\n                state_q <= BIST_WRITE;",
+        "                elem_q  <= ELEM_M0;\n                addr_q  <= ZERO_ADDR;\n                state_q <= BIST_IDLE;\n                done_q  <= 1'b1;\n                bg_last_done_q <= bg_sel_q;\n                bg_all_done_q  <= all_bg_q;\n                all_bg_q       <= 1'b0;",
+        "sys",
+    ),
+    (
+        "mbist_abort_skip_clr",
+        "rtl/memshield_mbist.sv",
+        "        state_q <= BIST_WRITE;\n        elem_q  <= ELEM_CLR;\n        addr_q  <= min_addr_q;",
+        "        state_q <= BIST_IDLE;\n        elem_q  <= ELEM_M0;\n        addr_q  <= ZERO_ADDR;",
+        "sys",
+    ),
+    (
+        "ctrl_wstrb_ignore_partial",
+        "rtl/memshield_ctrl.sv",
+        "  wire host_mem_wr_full = host_mem_wr && (req_wstrb == 4'hF);",
+        "  wire host_mem_wr_full = host_mem_wr;",
+        "sys",
+    ),
+    (
+        "scrubber_drop_force_req",
+        "rtl/memshield_scrubber.sv",
+        "  assign force_req    = rd_req && defer_hit_q;",
+        "  assign force_req    = 1'b0;",
+        "sys",
+    ),
+    (
+        "ctrl_cmd_only_clobber",
+        "rtl/memshield_ctrl.sv",
+        "            if (!req_wdata[31] && !cmd_mbist_rej) begin",
+        "            if (!cmd_mbist_rej) begin",
+        "sys",
+    ),
+    (
+        "ctrl_overlap_start_allow",
+        "rtl/memshield_ctrl.sv",
+        "  wire cmd_mbist_rej    = mbist_start_req && !mbist_start_can;",
+        "  wire cmd_mbist_rej    = 1'b0;",
+        "sys",
+    ),
+    (
+        "mbist_drop_bg6_pattern",
+        "rtl/memshield_mbist.sv",
+        "        3'd6:    bg_word[bi] = bi[5];",
+        "        3'd6:    bg_word[bi] = 1'b0;",
+        "mbist",
+    ),
+    (
+        "bisr_allow_dup_addr",
+        "rtl/memshield_bisr.sv",
+        "            if (dup_found) begin",
+        "            if (1'b0) begin",
+        "bisr",
+    ),
+    (
+        "bisr_allow_bad_spare",
+        "rtl/memshield_bisr.sv",
+        "          if (!free_found && spares_tested_q && spare_ok_q[bi] &&",
+        "          if (!free_found && spares_tested_q &&",
+        "bisr",
+    ),
+    (
+        "bisr_break_remap",
+        "rtl/memshield_bisr.sv",
+        "      assign phy_addr = lut_hit ? spare_phy_addr : log_phy_addr;",
+        "      assign phy_addr = log_phy_addr;",
+        "bisr",
+    ),
 ]
 
 
@@ -106,11 +176,22 @@ def run_suite(work: Path, suite: str) -> bool:
     """Return whether the bench detected a fault. Tool failures abort the run."""
     if suite == "mbist":
         srcs = ["rtl/memshield_mbist.sv", "tb/sram_fault_model.sv", "tb/mbist_faults_tb.sv"]
+    elif suite == "bisr":
+        srcs = [
+            "rtl/prim_secded_39_32_enc.sv",
+            "rtl/prim_secded_39_32_dec.sv",
+            "rtl/memshield_mbist.sv",
+            "rtl/memshield_bisr.sv",
+            "rtl/memshield_scrubber.sv",
+            "rtl/memshield_ctrl.sv",
+            "tb/memshield_bisr_tb.sv",
+        ]
     else:
         srcs = [
             "rtl/prim_secded_39_32_enc.sv",
             "rtl/prim_secded_39_32_dec.sv",
             "rtl/memshield_mbist.sv",
+            "rtl/memshield_bisr.sv",
             "rtl/memshield_scrubber.sv",
             "rtl/memshield_sram_ff.sv",
             "rtl/memshield_ctrl.sv",
