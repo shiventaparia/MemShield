@@ -10,6 +10,7 @@ VERILOG_SOURCES := \
 	$(PWD)/../../rtl/prim_secded_39_32_enc.sv \
 	$(PWD)/../../rtl/prim_secded_39_32_dec.sv \
 	$(PWD)/../../rtl/memshield_mbist.sv \
+	$(PWD)/../../rtl/memshield_bisr.sv \
 	$(PWD)/../../rtl/memshield_scrubber.sv \
 	$(PWD)/../../rtl/memshield_sram_ff.sv \
 	$(PWD)/../../rtl/memshield_ctrl.sv \
