@@ -158,10 +158,10 @@ Reproduced by `make tradeoffs` (`scripts/tradeoff_analysis.py`, `build/tradeoffs
 | Config | Description | Generic `memshield_top` (`DEPTH=16`) | Generic FFs | XC7 `memshield_axil` (`DEPTH=1,024`) | XC7 FFs | XC7 BRAM |
 | --- | --- | ---: | ---: | ---: | ---: | --- |
 | **A** | Baseline (`531719a`) | `7,513` | `1,067` | `967` est. LCs | `553` | `3×RAMB18E1` (1.5 tiles) |
-| **B** | v2 Enhanced MBIST + Recovery (`0` spares) | `9,636` | `1,303` | `1,644` est. LCs | `813` | `3×RAMB18E1` (1.5 tiles) |
-| **C** | v2 + BISR (`1` spare) | `10,135` (`+5.2%` vs B) | `1,377` | `1,761` est. LCs | `862` | `2×RAMB36E1` (2.0 tiles) |
-| **D** | v2 + BISR (`2` spares) | `10,357` (`+7.5%` vs B) | `1,428` | `1,904` est. LCs | `881` | `2×RAMB36E1` (2.0 tiles) |
-| **E** | v2 + BISR (`4` spares) | `10,806` (`+12.1%` vs B) | `1,532` | `1,939` est. LCs | `919` | `2×RAMB36E1` (2.0 tiles) |
+| **B** | v2 Enhanced MBIST + Recovery (`0` spares) | `9,674` | `1,306` | `1,683` est. LCs | `812` | `3×RAMB18E1` (1.5 tiles) |
+| **C** | v2 + BISR (`1` spare) | `10,191` (`+5.3%` vs B) | `1,380` | `1,859` est. LCs | `861` | `2×RAMB36E1` (2.0 tiles) |
+| **D** | v2 + BISR (`2` spares) | `10,430` (`+7.8%` vs B) | `1,431` | `1,924` est. LCs | `880` | `2×RAMB36E1` (2.0 tiles) |
+| **E** | v2 + BISR (`4` spares) | `10,913` (`+12.8%` vs B) | `1,535` | `2,082` est. LCs | `918` | `2×RAMB36E1` (2.0 tiles) |
 
 *Two real hardware findings from this sweep:*
 1. Rewriting `rtl/memshield_sram_ff.sv` with explicit per-word `generate` storage eliminated Yosys `memory_map`'s power-of-two padding (`17 → 32` words = `1,248` FFs), saving `585` FFs and `~2,724` generic cells on Config C alone (and `1,433` cells even on Config B).

@@ -45,6 +45,7 @@ module memshield_scrubber #(
 
   reg [ADDR_W-1:0] addr_q;
   reg [15:0]       timer_q;
+  reg              timer_zero_q;
   reg [15:0]       defer_cnt_q;
   reg              defer_hit_q;
   reg [15:0]       defer_max_q;
@@ -56,7 +57,7 @@ module memshield_scrubber #(
   wire [15:0] min_iv_ext   = {8'd0, adaptive_min_interval};
   wire [15:0] active_iv    = adaptive_en ? eff_interval_q : interval;
   wire active_mode = once_q || scrub_en;
-  wire timer_ready = once_q || (timer_q == 16'd0);
+  wire timer_ready = once_q || timer_zero_q;
 
   assign rd_req       = !pause && !waiting_q && active_mode && timer_ready;
   assign force_req    = rd_req && defer_hit_q;
@@ -65,10 +66,41 @@ module memshield_scrubber #(
   assign eff_interval = active_iv;
   assign defer_max    = defer_max_q;
 
+  // Next-state timer value pre-decodes timer_zero_q to keep the 16-bit zero
+  // compare off the ST_IDLE -> BISR -> RAMB36E1 write critical path.
+  reg [15:0] timer_next;
+  always @(*) begin
+    timer_next = timer_q;
+    if (adaptive_en && ce_event) begin
+      if ((timer_q > min_iv_ext) && (timer_q > (eff_interval_q >> 1))) begin
+        timer_next = ((eff_interval_q >> 1) <= min_iv_ext) ? min_iv_ext : (eff_interval_q >> 1);
+      end
+    end
+    if (!pause) begin
+      if (waiting_q) begin
+        if (step_done) begin
+          if (addr_q == LAST_ADDR) begin
+            if (adaptive_en && !pass_had_ce_q && !ce_event) begin
+              timer_next = (eff_interval_q >= (interval >> 1)) ? interval
+                         : ((eff_interval_q == 16'd0) ? 16'd1 : (eff_interval_q << 1));
+            end else begin
+              timer_next = active_iv;
+            end
+          end else begin
+            timer_next = once_q ? 16'd0 : active_iv;
+          end
+        end
+      end else if (!rd_grant && scrub_en && !once_q && !timer_zero_q) begin
+        timer_next = (timer_q > active_iv) ? active_iv : (timer_q - 16'd1);
+      end
+    end
+  end
+
   always @(posedge clk) begin
     if (!rst_n) begin
       addr_q         <= ZERO_ADDR;
       timer_q        <= 16'd16;
+      timer_zero_q   <= 1'b0;
       defer_cnt_q    <= 16'd0;
       defer_hit_q    <= 1'b0;
       defer_max_q    <= 16'd0;
@@ -78,7 +110,9 @@ module memshield_scrubber #(
       waiting_q      <= 1'b0;
       pass_done      <= 1'b0;
     end else begin
-      pass_done <= 1'b0;
+      pass_done    <= 1'b0;
+      timer_q      <= timer_next;
+      timer_zero_q <= (timer_next == 16'd0);
 
       if (!adaptive_en) begin
         eff_interval_q <= interval;
@@ -87,9 +121,6 @@ module memshield_scrubber #(
         pass_had_ce_q <= 1'b1;
         if ((eff_interval_q >> 1) <= min_iv_ext) eff_interval_q <= min_iv_ext;
         else eff_interval_q <= eff_interval_q >> 1;
-        if ((timer_q > min_iv_ext) && (timer_q > (eff_interval_q >> 1))) begin
-          timer_q <= ((eff_interval_q >> 1) <= min_iv_ext) ? min_iv_ext : (eff_interval_q >> 1);
-        end
       end
 
       if (scrub_once && !once_q) begin
@@ -122,25 +153,14 @@ module memshield_scrubber #(
             if (adaptive_en && !pass_had_ce_q && !ce_event) begin
               if (eff_interval_q >= (interval >> 1)) eff_interval_q <= interval;
               else eff_interval_q <= (eff_interval_q == 16'd0) ? 16'd1 : (eff_interval_q << 1);
-              timer_q <= (eff_interval_q >= (interval >> 1)) ? interval
-                       : ((eff_interval_q == 16'd0) ? 16'd1 : (eff_interval_q << 1));
-            end else begin
-              timer_q <= active_iv;
             end
             pass_had_ce_q <= 1'b0;
           end else begin
-            addr_q  <= addr_q + ONE_ADDR;
-            timer_q <= once_q ? 16'd0 : active_iv;
+            addr_q <= addr_q + ONE_ADDR;
           end
         end
       end else if (rd_grant) begin
         waiting_q <= 1'b1;
-      end else if (scrub_en && !once_q && (timer_q != 16'd0)) begin
-        if (timer_q > active_iv) begin
-          timer_q <= active_iv;
-        end else begin
-          timer_q <= timer_q - 16'd1;
-        end
       end
     end
   end
@@ -165,6 +185,8 @@ module memshield_scrubber #(
       end
 
       if (f_past_valid && $past(rst_n)) begin
+        assert(timer_zero_q == (timer_q == 16'd0));
+        assert(defer_hit_q == (defer_cnt_q >= MAX_WAIT_LP));
         assert(defer_cnt_q <= MAX_WAIT_LP);
         assert(defer_cnt_q == f_defer_c);
         assert(force_req == (rd_req && (f_defer_c >= MAX_WAIT_LP)));

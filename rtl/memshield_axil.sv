@@ -74,10 +74,18 @@ module memshield_axil #(
   reg [1:0]            axi_state_q;
   reg                  aw_got_q;
   reg                  w_got_q;
-  reg [AXI_ADDR_W-1:0] awaddr_q;
+  reg                  aw_mapped_q;
+  reg                  aw_is_csr_q;
+  reg                  aw_csr_bank_q;
+  reg [ADDR_W-1:0]     aw_req_addr_q;
   reg [31:0]           wdata_q;
   reg [3:0]            wstrb_q;
-  reg [AXI_ADDR_W-1:0] araddr_q;
+  reg                  w_strb_zero_q;
+  reg                  w_strb_full_q;
+  reg                  ar_mapped_q;
+  reg                  ar_is_csr_q;
+  reg                  ar_csr_bank_q;
+  reg [ADDR_W-1:0]     ar_req_addr_q;
   reg                  ar_pending_q;
 
   // MemShield controller signals
@@ -188,11 +196,13 @@ module memshield_axil #(
   endfunction
 
   // Both channels have handshaken by the time we enter WR_ISSUE.
-  wire wr_mapped = mapped_word(awaddr_q);
-  wire wr_is_csr = awaddr_q[CSR_BIT];
-  wire rd_mapped = mapped_word(araddr_q);
-  wire wr_issue  = wr_mapped && (wstrb_q != 4'h0) && (!wr_is_csr || (wstrb_q == 4'hF));
-  wire wr_noop   = wr_mapped && (wstrb_q == 4'h0);
+  // Address decode and WSTRB classification are pre-registered at AW/W/AR handshake
+  // to keep AXI decode off the ST_IDLE -> BISR -> RAMB36E1 write critical path.
+  wire wr_mapped = aw_mapped_q;
+  wire wr_is_csr = aw_is_csr_q;
+  wire rd_mapped = ar_mapped_q;
+  wire wr_issue  = wr_mapped && !w_strb_zero_q && (!wr_is_csr || w_strb_full_q);
+  wire wr_noop   = wr_mapped && w_strb_zero_q;
 
   // Combinational drive onto MemShield req bus during issue states
   always @(*) begin
@@ -208,37 +218,43 @@ module memshield_axil #(
       req_valid    = wr_issue;
       req_we       = 1'b1;
       req_is_csr   = wr_is_csr;
-      req_csr_bank = wr_is_csr && awaddr_q[7];
-      req_addr     = wr_is_csr ? {{(ADDR_W-4){1'b0}}, awaddr_q[5:2]}
-                               : awaddr_q[ADDR_W+1:2];
+      req_csr_bank = aw_csr_bank_q;
+      req_addr     = aw_req_addr_q;
       req_wdata    = wdata_q;
       req_wstrb    = wstrb_q;
     end else if (axi_state_q == AXI_RD_WAIT && ar_pending_q) begin
       req_valid    = rd_mapped;
       req_we       = 1'b0;
-      req_is_csr   = araddr_q[CSR_BIT];
-      req_csr_bank = araddr_q[CSR_BIT] && araddr_q[7];
-      req_addr     = araddr_q[CSR_BIT] ? {{(ADDR_W-4){1'b0}}, araddr_q[5:2]}
-                                       : araddr_q[ADDR_W+1:2];
+      req_is_csr   = ar_is_csr_q;
+      req_csr_bank = ar_csr_bank_q;
+      req_addr     = ar_req_addr_q;
       req_wdata    = 32'd0;
     end
   end
 
   always @(posedge s_axi_aclk) begin
     if (!s_axi_aresetn) begin
-      axi_state_q  <= AXI_IDLE;
-      aw_got_q     <= 1'b0;
-      w_got_q      <= 1'b0;
-      awaddr_q     <= {AXI_ADDR_W{1'b0}};
-      wdata_q      <= 32'd0;
-      wstrb_q      <= 4'd0;
-      araddr_q     <= {AXI_ADDR_W{1'b0}};
-      ar_pending_q <= 1'b0;
-      s_axi_bresp  <= 2'b00;
-      s_axi_bvalid <= 1'b0;
-      s_axi_rdata  <= 32'd0;
-      s_axi_rresp  <= 2'b00;
-      s_axi_rvalid <= 1'b0;
+      axi_state_q   <= AXI_IDLE;
+      aw_got_q      <= 1'b0;
+      w_got_q       <= 1'b0;
+      aw_mapped_q   <= 1'b0;
+      aw_is_csr_q   <= 1'b0;
+      aw_csr_bank_q <= 1'b0;
+      aw_req_addr_q <= {ADDR_W{1'b0}};
+      wdata_q       <= 32'd0;
+      wstrb_q       <= 4'd0;
+      w_strb_zero_q <= 1'b0;
+      w_strb_full_q <= 1'b0;
+      ar_mapped_q   <= 1'b0;
+      ar_is_csr_q   <= 1'b0;
+      ar_csr_bank_q <= 1'b0;
+      ar_req_addr_q <= {ADDR_W{1'b0}};
+      ar_pending_q  <= 1'b0;
+      s_axi_bresp   <= 2'b00;
+      s_axi_bvalid  <= 1'b0;
+      s_axi_rdata   <= 32'd0;
+      s_axi_rresp   <= 2'b00;
+      s_axi_rvalid  <= 1'b0;
     end else begin
       if (s_axi_bvalid && s_axi_bready) begin
         s_axi_bvalid <= 1'b0;
@@ -248,17 +264,27 @@ module memshield_axil #(
       end
 
       if (aw_hs) begin
-        aw_got_q <= 1'b1;
-        awaddr_q <= s_axi_awaddr;
+        aw_got_q      <= 1'b1;
+        aw_mapped_q   <= mapped_word(s_axi_awaddr);
+        aw_is_csr_q   <= s_axi_awaddr[CSR_BIT];
+        aw_csr_bank_q <= s_axi_awaddr[CSR_BIT] && s_axi_awaddr[7];
+        aw_req_addr_q <= s_axi_awaddr[CSR_BIT] ? {{(ADDR_W-4){1'b0}}, s_axi_awaddr[5:2]}
+                                               : s_axi_awaddr[ADDR_W+1:2];
       end
       if (w_hs) begin
-        w_got_q <= 1'b1;
-        wdata_q <= s_axi_wdata;
-        wstrb_q <= s_axi_wstrb;
+        w_got_q       <= 1'b1;
+        wdata_q       <= s_axi_wdata;
+        wstrb_q       <= s_axi_wstrb;
+        w_strb_zero_q <= (s_axi_wstrb == 4'h0);
+        w_strb_full_q <= (s_axi_wstrb == 4'hF);
       end
       if (ar_hs) begin
-        ar_pending_q <= 1'b1;
-        araddr_q     <= s_axi_araddr;
+        ar_pending_q  <= 1'b1;
+        ar_mapped_q   <= mapped_word(s_axi_araddr);
+        ar_is_csr_q   <= s_axi_araddr[CSR_BIT];
+        ar_csr_bank_q <= s_axi_araddr[CSR_BIT] && s_axi_araddr[7];
+        ar_req_addr_q <= s_axi_araddr[CSR_BIT] ? {{(ADDR_W-4){1'b0}}, s_axi_araddr[5:2]}
+                                               : s_axi_araddr[ADDR_W+1:2];
       end
 
       case (axi_state_q)

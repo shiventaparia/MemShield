@@ -34,17 +34,20 @@ Latest measured run: **`167,667` transactions PASSED** (`65,536` offsets checked
 
 | Build | Slice LUTs | Slice Regs (FFs) | BRAM Tiles | DSPs | `WNS` @ 100 MHz | `WHS` @ 100 MHz | Est. `Fmax`\* | Power (Total / Dyn) | Status |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| `memshield_pynq_z2` v2 (PL-only, `NUM_SPARES=0`) | **`772`** (`1.45%`) | **`489`** (`0.46%`) | **`1.5`** (`1×RAMB36E1 + 1×RAMB18E1`) | `0` | **`+0.307 ns`** | `+0.122 ns` | `~103.2 MHz` | `0.231 W` / `0.123 W` | **Timing CLOSED, `.bit` built** (`0` DRC errors) |
-| `memshield_bd_wrapper` v2 (PS7 + AXI + `NUM_SPARES=2`) | **`2,000`** (`3.76%`) | **`1,370`** (`1.29%`) | **`2.5`** (`2×RAMB36E1 + 1×RAMB18E1`) | `0` | **`-0.699 ns`** | `+0.084 ns` | `~93.5 MHz` | `1.682 W` / `1.546 W` (`1.526 W` PS7) | **Routed (`0` DRC errors), misses 100 MHz** |
+| `memshield_pynq_z2` v2 (PL-only, `NUM_SPARES=0`) | **`755`** (`1.42%`) | **`484`** (`0.45%`) | **`1.5`** (`1×RAMB36E1 + 1×RAMB18E1`) | `0` | **`+0.544 ns`** | `+0.122 ns` | `~105.8 MHz` | `0.231 W` / `0.124 W` | **Timing CLOSED, `.bit` built** (`0` DRC errors) |
+| `memshield_bd_wrapper` v2 (PS7 + AXI + `NUM_SPARES=2`) | **`2,127`** (`4.00%`) | **`1,368`** (`1.29%`) | **`2.5`** (`2×RAMB36E1 + 1×RAMB18E1`) | `0` | **`+0.071 ns`** | `+0.032 ns` | `~100.7 MHz` | `1.686 W` / `1.549 W` (`1.526 W` PS7) | **Timing CLOSED, `.bit` + `.hwh` built** (`0` warnings, `0` DRC errors) |
 
 \* Estimated from `1000 / (10.000 - WNS)` on the post-route netlist.
 
-**Exact v2 bitstream & timing notes:**
-- **v2 PL-only bitstream:** `build/pynq_z2_pl/memshield_pynq_z2.bit` (`4,045,677` bytes, SHA-256 `1C0F9A55DEEBDE7A1D27045071E5C0E612B5DD58CF5AB7AE86B132993756B249`, gitignored).
-- **v2 PS7 overlay timing finding (two real iterations measured):**
-  1. First route reported `WNS = -1.156 ns` (`-0.312 ns` post-route physopt) with critical path `u_scrubber/defer_cnt_q_reg[10]/C → g_bram.u_sram/mem_reg_0/DIADI[1]` (`12` logic levels). Registering `defer_hit_q` in `rtl/memshield_scrubber.sv` eliminated that comparator path completely.
-  2. Second route (`defer_hit_q` applied) reported `WNS = -0.699 ns` (`63` failing endpoints / `3,689`, `WHS = +0.084 ns`, `0` DRC errors) on `awaddr_q_reg[12]/C → AXI decode → BISR LUT → 16-bit inj_wr_match (CARRY4×3) → RAMB36E1/DIADI[0]` (`14` logic levels, `9.799 ns` delay). Because `build_pynq_axi_overlay.tcl` strictly enforces positive slack, it halted before copying `memshield.bit`/`.hwh`.
-  3. **Path to close 100 MHz (future work):** either lower `PCW_FPGA0_PERIPHERAL_FREQMHZ` to `80–90 MHz` or pipeline `aw_is_ram` / pre-register `inj_wr_match` (mirroring the `inj_rd_match_q` optimization). Notice also the real BRAM jump from `1.5 → 2.5` tiles (`1,024 → 1,026 × 39` crosses the `1K` Block RAM address boundary).
+**Exact v2 bitstreams & measured 100 MHz timing-closure progression:**
+- **v2 PL-only bitstream:** `build/pynq_z2_pl/memshield_pynq_z2.bit` (`4,045,677` bytes, SHA-256 `5E731D17CC889D3403231F5323992A294B8CE2750AB69B88ADC7306B80AFA2F9`, gitignored).
+- **v2 PS7 + AXI4-Lite overlay:** `build/pynq_z2_axi/memshield.bit` (`4,045,680` bytes, SHA-256 `6D87D57DBC33D60662FFBADC76C1D36F473CED9AFD050EE4DA9D8DD1F01D3E7E`) + `build/pynq_z2_axi/memshield.hwh` (`148,595` bytes, SHA-256 `643E0C1CF0E8FD7CA254DF831FF384C8F922A5C17CDC3D861192AC97699D2188`, gitignored).
+- **PS7 overlay timing-closure log (`100 MHz`, `NUM_SPARES=2`, `1,026×39b` BRAM):**
+  1. Initial v2 route: `WNS = -1.156 ns` (`-0.312 ns` physopt) — `defer_cnt_q[10] → CARRY4×3 → DIADI[1]`.
+  2. Registered `defer_hit_q` (`memshield_scrubber.sv`): `WNS = -0.699 ns` (`63` failing endpoints) — `awaddr_q[12] → AXI decode → BISR → 16b inj_wr_match → DIADI[0]`.
+  3. Pre-registered AXI decode/strobes (`memshield_axil.sv`) + `inj_addr_hi_ok_q` (`memshield_ctrl.sv`, 11b compare): `WNS = -0.327 ns` (`44` failing endpoints) — `timer_q[14] → LUT×4 → BISR → DIADI[0]`.
+  4. Registered `timer_zero_q` (`memshield_scrubber.sv`, formally verified): `WNS = -0.303 ns` (`34` failing endpoints) — `state_q[0] → scrub_preempt → bisr_log_addr → u_bisr → DIADI[0]`.
+  5. Dedicated parallel `host_log_addr → host_phy_addr` port (`memshield_bisr.sv`): **`WNS = +0.071 ns`, `WHS = +0.032 ns` (`0` failing endpoints / `3,630`, `11` logic levels, `9.026 ns` delay, `0` warnings, `0` DRC errors)**. Notice also the real BRAM jump `1.5 → 2.5` tiles (`1,024 → 1,026 × 39` crosses the `1K` Block RAM address boundary).
 
 ### Archived v1 Baseline (Pre-AXI-Hardening, Pre-BISR — Preserved for Comparison)
 

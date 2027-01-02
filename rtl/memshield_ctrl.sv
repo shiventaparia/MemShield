@@ -147,6 +147,7 @@ module memshield_ctrl #(
   reg              inj_addr_match_q;
   reg              inj_arm_q;
   reg [15:0]       inj_addr_q;
+  reg              inj_addr_hi_ok_q;
   reg [5:0]        inj_bit_q;
   reg              inj_sa_val_q;
   reg              inj_bit_valid_q;
@@ -269,10 +270,11 @@ module memshield_ctrl #(
   wire [31:0]           mbist_init_cyc;
 
   // BISR wires (logical -> physical translation, BIRA allocation & metadata parity)
-  wire [ADDR_W-1:0]     bisr_log_addr = (state_q == ST_MBIST) ? mbist_sram_addr[ADDR_W-1:0] :
-                                        (host_mem_wr || host_mem_rd) ? req_addr : scrub_addr;
+  // Dedicated host_phy_addr runs directly off req_addr in parallel with FSM/scrub arbitration.
+  wire [ADDR_W-1:0]     bisr_log_addr = (state_q == ST_MBIST) ? mbist_sram_addr[ADDR_W-1:0] : scrub_addr;
   wire                  bisr_bypass   = (state_q == ST_MBIST) && !verify_logical_q;
   wire [PHY_ADDR_W-1:0] bisr_phy_addr;
+  wire [PHY_ADDR_W-1:0] bisr_host_phy_addr;
   wire                  bisr_remapped_w;
   wire                  bisr_spares_tested, bisr_spares_pass, bisr_repairable;
   wire                  bisr_unrepairable, bisr_spare_exhausted, bisr_tbl_parity_err;
@@ -283,7 +285,6 @@ module memshield_ctrl #(
 
   wire [PHY_ADDR_W-1:0] mbist_eff_addr = (verify_logical_q && !in_spare_test_q)
                                          ? bisr_phy_addr : mbist_sram_addr;
-  wire [15:0] bisr_phy_addr_ext   = {{(16-PHY_ADDR_W){1'b0}}, bisr_phy_addr};
   wire [15:0] mbist_fail_addr_ext = {{(16-PHY_ADDR_W){1'b0}}, mbist_fail_addr};
   wire [15:0] mbist_sram_addr_ext = {{(16-PHY_ADDR_W){1'b0}}, mbist_eff_addr};
   wire [15:0] scrub_addr_ext      = {{(16-ADDR_W){1'b0}}, scrub_addr};
@@ -294,7 +295,7 @@ module memshield_ctrl #(
                                      (state_q == ST_SCRUB_WAIT)) && (dec_err_o != 2'b00);
 
   // Fault injection matching (matches PHYSICAL addresses on writes, reads, RMW, scrub, MBIST)
-  wire inj_wr_match = !inj_addr_match_q || (bisr_phy_addr_ext == inj_addr_q);
+  wire inj_wr_match = !inj_addr_match_q || (inj_addr_hi_ok_q && (bisr_host_phy_addr == inj_addr_q[PHY_ADDR_W-1:0]));
   wire inj_wr_fire  = host_mem_wr_full && inj_arm_q && (inj_mode_q == INJ_WR_ONCE) && inj_wr_match;
 
   // Single shared OpenTitan SECDED(39,32) encoder and decoder
@@ -406,6 +407,8 @@ module memshield_ctrl #(
     .log_addr               (bisr_log_addr),
     .phy_addr               (bisr_phy_addr),
     .remapped               (bisr_remapped_w),
+    .host_log_addr          (req_addr),
+    .host_phy_addr          (bisr_host_phy_addr),
     .spares_tested          (bisr_spares_tested),
     .spares_pass            (bisr_spares_pass),
     .repairable             (bisr_repairable),
@@ -462,12 +465,12 @@ module memshield_ctrl #(
         if (host_mem_wr_full) begin
           sram_req   = 1'b1;
           sram_we    = 1'b1;
-          sram_addr  = bisr_phy_addr;
+          sram_addr  = bisr_host_phy_addr;
           sram_wdata = inj_wr_fire ? (enc_data_o ^ inj_mask_q) : enc_data_o;
         end else if (host_mem_rd || host_mem_wr_rmw) begin
           sram_req   = 1'b1;
           sram_we    = 1'b0;
-          sram_addr  = bisr_phy_addr;
+          sram_addr  = bisr_host_phy_addr;
         end else if (scrub_rd_grant) begin
           sram_req   = 1'b1;
           sram_we    = 1'b0;
@@ -585,6 +588,7 @@ module memshield_ctrl #(
       inj_addr_match_q      <= 1'b0;
       inj_arm_q             <= 1'b0;
       inj_addr_q            <= 16'd0;
+      inj_addr_hi_ok_q      <= 1'b1;
       inj_bit_q             <= 6'd0;
       inj_sa_val_q          <= 1'b0;
       inj_bit_valid_q       <= 1'b1;
@@ -677,6 +681,7 @@ module memshield_ctrl #(
             inj_addr_match_q <= req_wdata[2];
             inj_arm_q        <= req_wdata[3];
             inj_addr_q       <= req_wdata[23:8];
+            inj_addr_hi_ok_q <= ((req_wdata[23:8] >> PHY_ADDR_W) == 16'd0);
             inj_bit_q        <= req_wdata[29:24];
             inj_sa_val_q     <= req_wdata[30];
             inj_bit_valid_q  <= (req_wdata[29:24] < 6'd39);
@@ -758,24 +763,24 @@ module memshield_ctrl #(
               end
             end
           end else if (host_mem_wr_rmw) begin
-            sram_addr_q    <= bisr_phy_addr;
+            sram_addr_q    <= bisr_host_phy_addr;
             log_addr_q     <= req_addr;
-            sa_addr_hit_q  <= (bisr_phy_addr_ext == inj_addr_q);
-            inj_rd_match_q <= !inj_addr_match_q || (bisr_phy_addr_ext == inj_addr_q);
+            sa_addr_hit_q  <= (inj_addr_hi_ok_q && (bisr_host_phy_addr == inj_addr_q[PHY_ADDR_W-1:0]));
+            inj_rd_match_q <= !inj_addr_match_q || (inj_addr_hi_ok_q && (bisr_host_phy_addr == inj_addr_q[PHY_ADDR_W-1:0]));
             rmw_wdata_q    <= req_wdata;
             rmw_wstrb_q    <= req_wstrb;
             state_q        <= ST_HOST_RMW_WAIT;
           end else if (host_mem_rd) begin
-            sram_addr_q    <= bisr_phy_addr;
+            sram_addr_q    <= bisr_host_phy_addr;
             log_addr_q     <= req_addr;
-            sa_addr_hit_q  <= (bisr_phy_addr_ext == inj_addr_q);
-            inj_rd_match_q <= !inj_addr_match_q || (bisr_phy_addr_ext == inj_addr_q);
+            sa_addr_hit_q  <= (inj_addr_hi_ok_q && (bisr_host_phy_addr == inj_addr_q[PHY_ADDR_W-1:0]));
+            inj_rd_match_q <= !inj_addr_match_q || (inj_addr_hi_ok_q && (bisr_host_phy_addr == inj_addr_q[PHY_ADDR_W-1:0]));
             state_q        <= ST_HOST_RD_WAIT;
           end else if (scrub_rd_grant) begin
             sram_addr_q    <= bisr_phy_addr;
             log_addr_q     <= scrub_addr;
-            sa_addr_hit_q  <= (bisr_phy_addr_ext == inj_addr_q);
-            inj_rd_match_q <= !inj_addr_match_q || (bisr_phy_addr_ext == inj_addr_q);
+            sa_addr_hit_q  <= (inj_addr_hi_ok_q && (bisr_phy_addr == inj_addr_q[PHY_ADDR_W-1:0]));
+            inj_rd_match_q <= !inj_addr_match_q || (inj_addr_hi_ok_q && (bisr_phy_addr == inj_addr_q[PHY_ADDR_W-1:0]));
             state_q        <= ST_SCRUB_WAIT;
           end
         end

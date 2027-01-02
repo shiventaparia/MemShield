@@ -31,7 +31,7 @@ A parameterized **32-bit SECDED(39,32) fault-tolerant memory controller** featur
 | Timeout cleanup & stale injector | Aborted driver calls left MBIST busy / injector armed | Exception-safe `try/finally` abort, bounded polling, injector disarm & `CTRL` restore |
 | Non-vacuous formal M4 gap | Depth-25 `ADDR_W=4` BMC missed M4 pattern bugs | Unbounded `k=1` induction (`mbist_induct`), full 32-cyc `ADDR_W=1` BMC (`9/9` covers), `8/8` formal negative controls |
 | Yosys `17→32`-word FF padding | `memory_map` padded non-power-of-two BISR depths | Explicit per-word `generate` storage in `memshield_sram_ff.sv` (`−585` FFs on 1-spare config) |
-| Scrubber timing path (`−1.156 ns`) | Combinational 16-bit `defer_cnt_q >= MAX_WAIT` hit `RAMB36E1/DIADI` | Registered `defer_hit_q` in `memshield_scrubber.sv` |
+| Scrubber & AXI timing paths (`−1.156 ns`) | Combinational `defer_cnt_q`, `timer_q==0`, AXI decode, 16b `inj_wr_match`, and `state_q → bisr_log_addr` hit `RAMB/DIADI` | Registered `defer_hit_q`/`timer_zero_q`, pre-reg AXI decode, `inj_addr_hi_ok_q`, and parallel `host_phy_addr` port (closes 100 MHz: `+0.071 ns` PS7+AXI, `+0.544 ns` PL) |
 
 ## Measured Verification & Coverage Summary
 
@@ -44,17 +44,17 @@ All metrics are reported **separately** (never combined):
 | Full PYNQ Driver (`make overlay`) | **PASS (`167,667` txns)** | All `65,536` offsets, `96` strobe/order combos, `39/741` ECC, 7-BG clean MBIST, **7-step BISR demo** on `1,026×39b` RTL |
 | Constrained-Random (`make rand`) | **PASS (`373/373`)** | Seed `20270101`; functional cross-cov: `strobes 16/16`, `fault×region 6/6`, `ecc×scrub 6/6`, `bg 7/7`, `abort_elem 7/7`, `rst_state 4/4` |
 | Fault Matrix (`make fault-matrix`) | **PASS** | `SAF/TF/AF/CFin/CFid-inter/MULTI`: 100% · **`CFid-intra`: `0/741 → 665/741 → 741/741` (7-BG)** · `CFst`: `16/16` · `RD_DISTURB`: **`5/8`** (3 same-word escapes; needs March C+) |
-| Code Coverage (`make coverage`) | **`1,100/1,237` (`88.00%`)** | Verilator `5.006` (`117/117` checks, `266,168` ticks); BISR multi-fault branches covered in `memshield_bisr_tb` |
+| Code Coverage (`make coverage`) | **`1,127/1,274` (`88.00%`)** | Verilator `5.006` (`117/117` checks, `266,168` ticks); CI `Verilator 5.032` (`9716771`): `942/1,122` (`83.00%`) |
 | Mutation Testing (`make mutate`) | **`22/22` killed** | `0` survivors across `ctrl`, `mbist`, `scrubber`, `bisr` (each compiled cleanly & caught via `FAIL:`) |
 | Formal Proofs (`make formal`) | **PASS (`9` harnesses)** | Unbounded SAT (`secded`, `4/4`), **unbounded `k=1` induction** (`mbist_induct`, `bisr`), bounded BMC (`mbist_full` d=38 `9/9` covers, `scrubber` d=20 `3/3`, `ctrl` d=20, `ctrl_data` d=8 `4/4`, `axil` d=12 `4/4`) |
 | Formal Negctrl (`make formal-negctrl`) | **`8/8` killed** | Kills `mbist_m4_write_corrupt`, `mbist_m3_drop_descent`, `mbist_clr_nonzero`, `mbist_abort_drop_clr`, `scrubber_drop_force_req`, `bisr_allow_untested_spare`, `bisr_allow_dup_addr`, `axil_drop_0x1040_guard` |
 | Lint (`make lint`) | **PASS (`0` warnings)** | Verilator `-Wall` clean on `memshield_top`, `memshield_axil`, `memshield_pynq_core` |
-| Cocotb (`make cocotb`) | **CI only (`cocotb==1.9.2`)** | Expanded with `test_v2_cmd_only_overlap_7bg_bisr`; not installed locally |
+| Cocotb (`make cocotb`) | **PASS (`7/7` in CI)** | GitHub Actions run `53271827361` (`9716771`, `cocotb==1.9.2`, `TESTS=7 PASS=7 FAIL=0 SKIP=0`, incl. `test_v2_cmd_only_overlap_7bg_bisr`) |
 
 ## Hardware Synthesis & Physical Status
 
-- **PYNQ-Z2 PL-only v2 (`xc7z020clg400-1`, Vivado 2022.2, `NUM_SPARES=0`):** **`772` LUTs, `489` FFs, `1.5` BRAM, `WNS=+0.307 ns`, `WHS=+0.122 ns` (`~103.2 MHz`), `0.231 W` — bitstream built, timing closed** *(physical board run pending)*.
-- **PYNQ-Z2 PS7+AXI v2 (`NUM_SPARES=2`, `1,026×39b`):** **`2,000` LUTs, `1,370` FFs, `2.5` BRAM, `WNS=-0.699 ns` @ 100 MHz (`~93.5 MHz` est. Fmax), `0` DRC errors** — halted before copying `.bit`/`.hwh` due to 14-level `awaddr_q → BISR → inj_wr_match → DIADI[0]` path (see [docs/pynq-z2.md](docs/pynq-z2.md)).
+- **PYNQ-Z2 PL-only v2 (`xc7z020clg400-1`, Vivado 2022.2, `NUM_SPARES=0`):** **`755` LUTs, `484` FFs, `1.5` BRAM, `WNS=+0.544 ns`, `WHS=+0.122 ns` (`~105.8 MHz`), `0.231 W` — timing closed, `.bit` built** *(physical board run pending)*.
+- **PYNQ-Z2 PS7+AXI v2 (`NUM_SPARES=2`, `1,026×39b`):** **`2,127` LUTs, `1,368` FFs, `2.5` BRAM (`2×36 + 1×18`), `WNS=+0.071 ns`, `WHS=+0.032 ns` (`~100.7 MHz`), `0` warnings / `0` DRC errors, `1.686 W` — timing closed, `.bit` + `.hwh` built** *(physical board run pending)*.
 - **IHP SG13G2 ASIC (`chipflow` / LibreLane):** **Archived `15eb45d` passed `24/24` required dev checks** (`8,538` cells, `251,791 µm²` die, `5.512 mW` @ 50 MHz, root fanout `4 ≤ 8`, **`signoff_ready: false`**). **Revised v2 RTL has NOT yet been rerun through physical SG13G2 locally** (tools unavailable; run via `.github/workflows/asic-chipflow.yml`). Pre-P&R Yosys `0.23` trade-off sweep A–E is in [docs/asic-results.md](docs/asic-results.md).
 
 ![Pre-P&R area overhead across configurations A-E](docs/assets/tradeoff_area_spares.svg)

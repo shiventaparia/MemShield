@@ -48,10 +48,13 @@ module memshield_bisr #(
   input  wire [PHY_ADDR_W-1:0] mbist_fail_addr,
   input  wire                  in_spare_test,
 
-  // Logical -> Physical address translation
+  // Logical -> Physical address translation (dedicated parallel host port keeps
+  // controller FSM/scrubber preemption off host SRAM & fault-match paths)
   input  wire [ADDR_W-1:0]     log_addr,
   output wire [PHY_ADDR_W-1:0] phy_addr,
   output wire                  remapped,
+  input  wire [ADDR_W-1:0]     host_log_addr,
+  output wire [PHY_ADDR_W-1:0] host_phy_addr,
 
   // Status & CSR inspection
   output wire                  spares_tested,
@@ -78,6 +81,7 @@ module memshield_bisr #(
                             tbl_idx, spare_test_start, spare_test_done, verify_done_pass,
                             mbist_fail_pulse, mbist_fail_addr, in_spare_test};
       assign phy_addr               = log_addr;
+      assign host_phy_addr          = host_log_addr;
       assign remapped               = 1'b0;
       assign spares_tested          = 1'b0;
       assign spares_pass            = 1'b0;
@@ -147,6 +151,27 @@ module memshield_bisr #(
 
       assign remapped = lut_hit;
       assign phy_addr = lut_hit ? spare_phy_addr : log_phy_addr;
+
+      reg                  host_hit;
+      reg [IDX_W-1:0]      host_spare;
+      integer hli;
+      always @(*) begin
+        host_hit   = 1'b0;
+        host_spare = {IDX_W{1'b0}};
+        if (bisr_en) begin
+          for (hli = 0; hli < NUM_SPARES; hli = hli + 1) begin
+            if (!host_hit && tbl_valid_q[hli] && !entry_par_err[hli] &&
+                (tbl_addr_q[hli] == host_log_addr)) begin
+              host_hit   = 1'b1;
+              host_spare = tbl_spare_q[hli];
+            end
+          end
+        end
+      end
+      wire [PHY_ADDR_W-1:0] host_spare_phy = DEPTH[PHY_ADDR_W-1:0] +
+                                             {{(PHY_ADDR_W-IDX_W){1'b0}}, host_spare};
+      wire [PHY_ADDR_W-1:0] host_log_phy   = {{(PHY_ADDR_W-ADDR_W){1'b0}}, host_log_addr};
+      assign host_phy_addr = host_hit ? host_spare_phy : host_log_phy;
 
       // BIRA combinational match & free healthy spare search for mbist_fail_addr
       wire fail_in_spare = (mbist_fail_addr >= DEPTH[PHY_ADDR_W-1:0]) &&

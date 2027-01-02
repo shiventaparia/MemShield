@@ -9,7 +9,7 @@ MemShield v2 separates **simulation pass counts**, **line/code coverage**, **fun
 - Yosys: `0.23` (`yosys-smtbmc` with Z3 `4.8.12`)
 - Python (WSL): `3.11.2`; Windows: `3.14.6`
 - Vivado: `2022.2` (`xc7z020clg400-1`)
-- CI (`.github/workflows/ci.yml`): pinned `cocotb==1.9.2`, `pytest==8.3.4` *(not installed locally in WSL; runs in GitHub Actions CI)*
+- Cocotb (`tb/cocotb/test_memshield.py`): **PASS (`7/7`, `TESTS=7 PASS=7 FAIL=0 SKIP=0`)** in GitHub Actions run `53271827361` on `9716771` (`ubuntu-26.04`, `Python 3.14.4`, `cocotb==1.9.2`, `pytest==8.3.4`, `Icarus 12.0`, `Yosys 0.52`, `Z3 4.13.3`, `Verilator 5.032`).
 
 ## Verification Layers
 
@@ -27,13 +27,14 @@ MemShield v2 separates **simulation pass counts**, **line/code coverage**, **fun
 | PYNQ-Z2 PL core | `tb/memshield_pynq_tb.sv` + `--selftest` | **PASS (`6/6` + mock)** | Auto-boot 1,024w March C−, `SW=00..11`, `BTN3` disarm/scrub, SECDED mock selftest (ECC + overlap + 7-BG + BISR + timeout abort) |
 | `chipflow` RTL bench | `tb/memshield_chipflow_tb.sv` | **PASS (`8/8`)** | 8 core scenarios (post-route SG13G2 SDF pending CI rerun on v2 RTL) |
 | Verilator lint (`-Wall`) | `make lint` | **PASS (`0` warnings)** | `memshield_top`, `memshield_axil`, `memshield_pynq_core` |
-| Cocotb (`tb/cocotb/test_memshield.py`) | GitHub Actions CI (`make cocotb`) | **PENDING LOCAL** | Expanded with `test_v2_cmd_only_overlap_7bg_bisr`; requires `cocotb==1.9.2` in CI |
+| Cocotb (`tb/cocotb/test_memshield.py`) | GitHub Actions CI (`make cocotb`) | **PASS (`7/7`)** | Run `53271827361` (`9716771`, `cocotb==1.9.2`, incl. `test_v2_cmd_only_overlap_7bg_bisr`) |
 
 ## Separate Coverage Metrics (Do Not Combine)
 
 ### 1. Code Coverage (Verilator)
 
-- **v2 (`Verilator 5.006`, `tb_memshield_cov.cpp`):** `117/117` checks, `266,168` cycles, **`1,100 / 1,237` (`88.00%` printed)**. The lower percentage versus pre-BISR builds reflects `memshield_bisr` allocation/exhaustion/bad-spare/multi-hit branches that require a multi-fault SRAM model (exercised directly in `memshield_bisr_tb.sv`, outside the single-injector FF top).
+- **v2 (`Verilator 5.006`, local `tb_memshield_cov.cpp`):** `117/117` checks, `266,168` cycles, **`1,127 / 1,274` (`88.00%` printed)**. The lower percentage versus pre-BISR builds reflects `memshield_bisr` allocation/exhaustion/bad-spare/multi-hit branches that require a multi-fault SRAM model (exercised directly in `memshield_bisr_tb.sv`, outside the single-injector FF top).
+- **v2 (`Verilator 5.032`, CI run `53271827361` on `9716771`):** `117/117` checks, `266,168` cycles, **`942 / 1,122` (`83.00%` printed)**.
 - **Historical baseline (`Verilator 5.032`):** `579 / 624` (`92.00%` printed) across `108/108` checks (`264,168` cycles).
 - **Historical ASIC toolchain (`Verilator 5.054`):** separate line (`73/77`), branch (`102/114`), expression (`261/293`), and toggle (`2,788/3,440`) counts.
 
