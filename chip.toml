@@ -79,10 +79,15 @@ CTS_SINK_CLUSTERING_SIZE = 8
 CTS_SINK_CLUSTERING_MAX_DIAMETER = 80
 CTS_MAX_CAP = 0.06
 CTS_CLK_MAX_WIRE_LENGTH = 400
-# Margin for post-GPL / post-GRT data-net repair to clear fanout612/X (9>8)
-# and _09532_/Y slow slew (2.72>2.51 ns) observed on run 53275785172 without
-# altering Liberty limits or checkers.
+# Margin for post-GPL / post-GRT data-net repair. Run 53280004860 cleared all
+# 4 slow-corner slew violations; also enable post-GPL wire-length/cap margins
+# and preserve inserted repeaters during setup timing passes to clear the last
+# fanout_vio 1 without altering Liberty limits or checkers.
 PL_RESIZER_MAX_SLEW_MARGIN = 35
+PL_RESIZER_MAX_CAP_MARGIN = 30
+PL_RESIZER_MAX_WIRE_LENGTH = 200
+PL_RESIZER_SETUP_BUFFER_REMOVAL = false
 GRT_DESIGN_REPAIR_MAX_SLEW_PCT = 30
 GRT_DESIGN_REPAIR_MAX_CAP_PCT = 25
 GRT_DESIGN_REPAIR_MAX_WIRE_LENGTH = 200
+GRT_RESIZER_SETUP_BUFFER_REMOVAL = false
