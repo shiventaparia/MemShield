@@ -1,0 +1,53 @@
+{
+  "run": "/home/runner/work/MemShield/MemShield/builds/run-20270102T090403.396675Z-e502360b2c35",
+  "exit_code": 1,
+  "verdict": "FAIL",
+  "failed": [
+    {
+      "id": "timing_limits",
+      "status": "FAIL",
+      "stage": "signoff",
+      "message": "fast_1p32V_m40C: fanout_vio 1; typ_1p20V_25C: fanout_vio 1; slow_1p08V_125C: slew_vio 4; slow_1p08V_125C: fanout_vio 1"
+    }
+  ],
+  "warnings": [],
+  "timing": [
+    {
+      "corner": "fast_1p32V_m40C",
+      "clock": "clk",
+      "period_ns": 20.0,
+      "setup_ns": 11.4032,
+      "hold_ns": 0.1138,
+      "violations": 1,
+      "fmax_mhz": 116.3218
+    },
+    {
+      "corner": "slow_1p08V_125C",
+      "clock": "clk",
+      "period_ns": 20.0,
+      "setup_ns": 4.9381,
+      "hold_ns": 0.324,
+      "violations": 5,
+      "fmax_mhz": 66.3925
+    },
+    {
+      "corner": "typ_1p20V_25C",
+      "clock": "clk",
+      "period_ns": 20.0,
+      "setup_ns": 9.017,
+      "hold_ns": 0.3004,
+      "violations": 1,
+      "fmax_mhz": 91.05
+    }
+  ],
+  "design": {
+    "die_area_um2": 352968,
+    "core_area_um2": 327125,
+    "cells": 13211,
+    "utilization_pct": 57.961,
+    "power_mw": 8.273,
+    "wirelength_um": 560633
+  },
+  "flow_errors": [],
+  "stage_errors": {}
+}

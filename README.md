@@ -55,7 +55,9 @@ All metrics are reported **separately** (never combined):
 
 - **PYNQ-Z2 PL-only v2 (`xc7z020clg400-1`, Vivado 2022.2, `NUM_SPARES=0`):** **`755` LUTs, `484` FFs, `1.5` BRAM, `WNS=+0.544 ns`, `WHS=+0.122 ns` (`~105.8 MHz`), `0.231 W` — timing closed, `.bit` built** *(physical board run pending)*.
 - **PYNQ-Z2 PS7+AXI v2 (`NUM_SPARES=2`, `1,026×39b`):** **`2,127` LUTs, `1,368` FFs, `2.5` BRAM (`2×36 + 1×18`), `WNS=+0.071 ns`, `WHS=+0.032 ns` (`~100.7 MHz`), `0` warnings / `0` DRC errors, `1.686 W` — timing closed, `.bit` + `.hwh` built** *(physical board run pending)*.
-- **IHP SG13G2 ASIC (`chipflow` / LibreLane):** **Archived `15eb45d` passed `24/24` required dev checks** (`8,538` cells, `251,791 µm²` die, `5.512 mW` @ 50 MHz, root fanout `4 ≤ 8`, **`signoff_ready: false`**). **Revised v2 RTL has NOT yet been rerun through physical SG13G2 locally** (tools unavailable; run via `.github/workflows/asic-chipflow.yml`). Pre-P&R Yosys `0.23` trade-off sweep A–E is in [docs/asic-results.md](docs/asic-results.md).
+- **IHP SG13G2 ASIC (`chipflow` / LibreLane):**
+  - **Measured v2 (`ff0ff65`, Actions run `53275785172`, `NUM_SPARES=2`, `18×39b` FF SRAM):** **`23/24` required dev checks** (`352,968 µm²` die, `13,211` cells, `8.273 mW` @ 50 MHz, slow `Fmax=66.39 MHz`, DRC `0`, LVS match, SDF `8/8×4`, clock tree clean; only 2 data-net `timing_limits`: `fanout612/X` `9 > 8`, `_09532_/Y` slow slew `2.72 > 2.51 ns`; **`signoff_ready: false`**).
+  - **Archived v1 (`15eb45d`):** `24/24` checks (`8,538` cells, `251,791 µm²` die, `5.512 mW` @ 50 MHz, root fanout `4 ≤ 8`). See [docs/asic-results.md](docs/asic-results.md).
 
 ![Pre-P&R area overhead across configurations A-E](docs/assets/tradeoff_area_spares.svg)
 
