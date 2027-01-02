@@ -172,28 +172,33 @@ Dispatched via [`.github/workflows/asic-chipflow.yml`](../.github/workflows/asic
 - `max fanout` (all 3 corners): `fanout612/X` (`sg13g2_buf_1` driving `_03105_`) has fanout `9` vs. Liberty limit `8` (`-1`).
 - `max slew` (`slow_1p08V_125C` only): `_09532_/Y` (`sg13g2_nor4_1` driving `fanout767/768/770`) has slew `2.72 ns` vs. limit `2.51 ns` (`-0.21 ns`).
 
-![Routed IHP SG13G2 GDSII layout of MemShield v2](assets/memshield_v2_gds.png)
+![Routed IHP SG13G2 GDSII layout of MemShield v2 (`ff0ff65`, run `53275785172`; same `352,968 µm²` die footprint as `5d54b62`)](assets/memshield_v2_gds.png)
 
 ## v2 Repair-Margin Tuning Run (`091d2b2`, Actions Run `53280004860`)
 
 Commit `091d2b2` added LibreLane-supported repair margins (`PL_RESIZER_MAX_SLEW_MARGIN = 35`, `GRT_DESIGN_REPAIR_MAX_SLEW_PCT = 30`, `GRT_DESIGN_REPAIR_MAX_CAP_PCT = 25`, `GRT_DESIGN_REPAIR_MAX_WIRE_LENGTH = 200`) without altering Liberty limits or checkers. Build: `run-20270102T094445.650868Z-d2b7e0a320ce` ([JSON report](reports/sg13g2-091d2b2.json)). **`signoff_ready: false`**.
 
-**All 4 slow-corner slew violations were eliminated (`4 → 0`)** at a cost of `+5` cells (`+0.003 mW`), keeping **`23 / 24` required checks PASSED** (`flow_errors: []`, `stage_errors: {}`, `warnings: []`, `0` DRC, LVS unique match, `0` antenna/routing/XOR/power violations, `8/8 × 4` routed SDF sims passed, `0` setup/hold/slew/cap violations across all 3 corners). Only `1` data-net `fanout_vio` remains at all 3 corners.
+**All 4 slow-corner slew violations were eliminated (`4 → 0`)** at a cost of `+5` cells (`+0.003 mW`), keeping **`23 / 24` required checks PASSED** (`flow_errors: []`, `stage_errors: {}`, `warnings: []`, `0` DRC, LVS unique match, `0` antenna/routing/XOR/power violations, `8/8 × 4` routed SDF sims passed, `0` setup/hold/slew/cap violations across all 3 corners). Only `1` data-net `fanout_vio` remained at all 3 corners.
 
-| Metric | `ff0ff65` (`53275785172`) | **`091d2b2` (`53280004860`)** | Delta |
-| --- | ---: | ---: | ---: |
-| Required checks passed | `23/24` | `23/24` | `slew_vio` cleared |
-| Die / core area (µm²) | `352,968 / 327,125` | `352,968 / 327,125` | `0%` |
-| Logic / FF / buffer cells (`util%`) | `13,211` (`57.961%`) | **`13,216`** (`57.972%`) | `+5` cells |
-| Total wirelength (µm) | `560,633` | `560,793` | `+160 µm` |
-| Power (`typ 1.20 V, 25 °C @ 50 MHz`) | `8.273 mW` | `8.276 mW` | `+0.003 mW` |
-| `fast_1p32V_m40C` setup / hold (`Fmax`) | `+11.403 / +0.114 ns` (`116.32 MHz`) | `+11.379 / +0.112 ns` (`116.00 MHz`) | `-0.32 MHz` |
-| `typ_1p20V_25C` setup / hold (`Fmax`) | `+9.017 / +0.300 ns` (`91.05 MHz`) | `+8.920 / +0.291 ns` (`90.25 MHz`) | `-0.80 MHz` |
-| `slow_1p08V_125C` setup / hold (`Fmax`) | `+4.938 / +0.324 ns` (`66.39 MHz`) | `+4.773 / +0.331 ns` (`65.67 MHz`) | `-0.72 MHz` |
-| `slew_vio` / `cap_vio` / `fanout_vio` (slow) | `4 / 0 / 1` | **`0 / 0 / 1`** | **`-4` slew vio** |
-| `slew_vio` / `cap_vio` / `fanout_vio` (fast & typ) | `0 / 0 / 1` | **`0 / 0 / 1`** | unchanged |
+## v2 Clean 24/24 IHP SG13G2 Physical Run (`5d54b62`, Actions Run `53286863259`)
 
-*Note on remaining `fanout_vio 1`:* `GRT_DESIGN_REPAIR_MAX_WIRE_LENGTH` was only enabled post-GRT while post-GPL `PL_RESIZER_MAX_WIRE_LENGTH` stayed `0` and `PL_RESIZER_MAX_CAP_MARGIN` stayed at its default `20%`, and `PL_RESIZER_SETUP_BUFFER_REMOVAL` / `GRT_RESIZER_SETUP_BUFFER_REMOVAL` remained enabled. No Liberty limit or checker was modified.
+Commit `5d54b62` additionally enabled post-GPL `PL_RESIZER_MAX_CAP_MARGIN = 30`, `PL_RESIZER_MAX_WIRE_LENGTH = 200`, and preserved inserted repeaters during setup timing passes (`PL_RESIZER_SETUP_BUFFER_REMOVAL = false`, `GRT_RESIZER_SETUP_BUFFER_REMOVAL = false`), with **no changes to Liberty limits, SDC constraints, or checkers**. Build: `run-20270102T105124.671165Z-e983df0849dc` ([JSON report](reports/sg13g2-5d54b62.json)). **`exit_code: 0`, `verdict: PASS`, `signoff_ready: false`**.
+
+**All `24 / 24` required development checks PASSED** (`toolchain`, `configuration`, `rtl_tests`, `lint`, `mapped_netlist`, `routing`, `layout_xor`, `drc`, `lvs`, `antenna`, `power_connectivity`, `flow_constraints`, `parasitic_artifact`, `parasitic_units`, `parasitic_coverage`, `timing_coverage`, `timing_setup`, `timing_hold`, **`timing_limits`**, `sdf_min`, `sdf_typ`, `sdf_max`, `timing_crosscheck`, `routed_tests`, `sdf_annotation_probe`), with `flow_errors: []`, `stage_errors: {}`, `warnings: []`, and `0` setup/hold/slew/cap/fanout violations across all three corners. `parasitic_validation` remains `MANUAL` (PDK OpenRCX rules without independent correlation).
+
+| Metric | `ff0ff65` (`53275785172`) | `091d2b2` (`53280004860`) | **`5d54b62` (`53286863259`)** | Delta (`5d54b62` vs `ff0ff65`) |
+| --- | ---: | ---: | ---: | ---: |
+| Required checks passed | `23/24` | `23/24` | **`24/24` (`exit 0`)** | **all checks clean** |
+| Die / core area (µm²) | `352,968 / 327,125` | `352,968 / 327,125` | **`352,968 / 327,125`** | `0%` |
+| Logic / FF / buffer cells (`util%`) | `13,211` (`57.961%`) | `13,216` (`57.972%`) | **`13,833`** (`59.779%`) | `+622` cells (`+4.7%`) |
+| Total wirelength (µm) | `560,633` | `560,793` | **`551,911`** | **`-8,722 µm` (`-1.56%`)** |
+| Power (`typ 1.20 V, 25 °C @ 50 MHz`) | `8.273 mW` | `8.276 mW` | **`8.321 mW`** | `+0.048 mW` (`+0.58%`) |
+| `fast_1p32V_m40C` setup / hold (`Fmax`) | `+11.403 / +0.114 ns` (`116.32 MHz`) | `+11.379 / +0.112 ns` (`116.00 MHz`) | **`+11.397 / +0.112 ns` (`116.24 MHz`)** | `-0.08 MHz` |
+| `typ_1p20V_25C` setup / hold (`Fmax`) | `+9.017 / +0.300 ns` (`91.05 MHz`) | `+8.920 / +0.291 ns` (`90.25 MHz`) | **`+9.744 / +0.297 ns` (`97.50 MHz`)** | **`+6.45 MHz`** |
+| `slow_1p08V_125C` setup / hold (`Fmax`) | `+4.938 / +0.324 ns` (`66.39 MHz`) | `+4.773 / +0.331 ns` (`65.67 MHz`) | **`+6.164 / +0.344 ns` (`72.27 MHz`)** | **`+5.88 MHz`** |
+| Corner violations (`fast / typ / slow`) | `1 / 1 / 5` | `1 / 1 / 1` | **`0 / 0 / 0`** | **eliminated** |
+
+*v2 (`5d54b62`, `NUM_SPARES=2`) vs. archived v1 (`15eb45d`, `NUM_SPARES=0`):* die area grew `251,791 → 352,968 µm²` (`+40.2%`), logic/FF/buffer cells `8,538 → 13,833` (`+62.0%`), and estimated power `5.512 → 8.321 mW` (`+51.0%`), while **slow-corner `Fmax` (`72.27` vs. `72.80 MHz`, `−0.73%`) and typical-corner `Fmax` (`97.50` vs. `98.23 MHz`, `−0.74%`) stay within `0.8%` of v1** at `24/24` required checks.
 
 ## v2 Pre-P&R Architectural Trade-Off Analysis (`A–E`, Identical Yosys `0.23` Runs)
 

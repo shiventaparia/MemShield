@@ -56,8 +56,8 @@ All metrics are reported **separately** (never combined):
 - **PYNQ-Z2 PL-only v2 (`xc7z020clg400-1`, Vivado 2022.2, `NUM_SPARES=0`):** **`755` LUTs, `484` FFs, `1.5` BRAM, `WNS=+0.544 ns`, `WHS=+0.122 ns` (`~105.8 MHz`), `0.231 W` — timing closed, `.bit` built** *(physical board run pending)*.
 - **PYNQ-Z2 PS7+AXI v2 (`NUM_SPARES=2`, `1,026×39b`):** **`2,127` LUTs, `1,368` FFs, `2.5` BRAM (`2×36 + 1×18`), `WNS=+0.071 ns`, `WHS=+0.032 ns` (`~100.7 MHz`), `0` warnings / `0` DRC errors, `1.686 W` — timing closed, `.bit` + `.hwh` built** *(physical board run pending)*.
 - **IHP SG13G2 ASIC (`chipflow` / LibreLane):**
-  - **Measured v2 (`091d2b2`, Actions run `53280004860`, `NUM_SPARES=2`, `18×39b` FF SRAM):** **`23/24` required dev checks** (`352,968 µm²` die, `13,216` cells, `8.276 mW` @ 50 MHz, slow `Fmax=65.67 MHz`, DRC `0`, LVS match, SDF `8/8×4`, clock tree clean, **`0` slew / `0` cap / `0` setup / `0` hold** across all 3 corners; down from `4` slow slew violations on `ff0ff65` to `1` single data-net `fanout_vio`; **`signoff_ready: false`**).
-  - **Prior v2 (`ff0ff65`, run `53275785172`):** `23/24` (`13,211` cells, `8.273 mW`, `slow` `slew_vio 4 / fanout_vio 1`).
+  - **Measured v2 (`5d54b62`, Actions run `53286863259`, `NUM_SPARES=2`, `18×39b` FF SRAM):** **`24/24` required dev checks PASS (`exit_code: 0`)** (`352,968 µm²` die, `13,833` cells, `551,911 µm` wirelength, `8.321 mW` @ 50 MHz, slow `Fmax=72.27 MHz`, typ `97.50 MHz`, fast `116.24 MHz`, DRC `0`, LVS match, SDF `8/8×4`, clock tree clean, **`0` setup/hold/slew/cap/fanout violations across all 3 corners**; `signoff_ready: false`).
+  - **Prior v2 tuning runs:** `ff0ff65` (`53275785172`, `23/24`, `slow` `slew_vio 4 / fanout_vio 1`) → `091d2b2` (`53280004860`, `23/24`, `slew_vio 0 / fanout_vio 1`).
   - **Archived v1 (`15eb45d`):** `24/24` checks (`8,538` cells, `251,791 µm²` die, `5.512 mW` @ 50 MHz, root fanout `4 ≤ 8`). See [docs/asic-results.md](docs/asic-results.md).
 
 ![Pre-P&R area overhead across configurations A-E](docs/assets/tradeoff_area_spares.svg)

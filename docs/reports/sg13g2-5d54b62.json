@@ -1,0 +1,46 @@
+{
+  "run": "/home/runner/work/MemShield/MemShield/builds/run-20270102T105124.671165Z-e983df0849dc",
+  "exit_code": 0,
+  "verdict": "PASS",
+  "failed": [],
+  "warnings": [],
+  "timing": [
+    {
+      "corner": "fast_1p32V_m40C",
+      "clock": "clk",
+      "period_ns": 20.0,
+      "setup_ns": 11.3974,
+      "hold_ns": 0.1118,
+      "violations": 0,
+      "fmax_mhz": 116.2445
+    },
+    {
+      "corner": "slow_1p08V_125C",
+      "clock": "clk",
+      "period_ns": 20.0,
+      "setup_ns": 6.1635,
+      "hold_ns": 0.3444,
+      "violations": 0,
+      "fmax_mhz": 72.2727
+    },
+    {
+      "corner": "typ_1p20V_25C",
+      "clock": "clk",
+      "period_ns": 20.0,
+      "setup_ns": 9.7439,
+      "hold_ns": 0.2971,
+      "violations": 0,
+      "fmax_mhz": 97.5029
+    }
+  ],
+  "design": {
+    "die_area_um2": 352968,
+    "core_area_um2": 327125,
+    "cells": 13833,
+    "utilization_pct": 59.779,
+    "power_mw": 8.321,
+    "wirelength_um": 551911
+  },
+  "flow_errors": [],
+  "stage_errors": {}
+}
